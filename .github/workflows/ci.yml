@@ -57,6 +57,23 @@ jobs:
           test -f dist-ci/DiveMakeup-0.2.0-ci-windows-amd64-portable.zip
           test -f dist-ci/SHA256SUMS-windows-amd64.txt
 
+      - name: Build a compact Windows delta from the pinned baseline
+        run: |
+          python3 -m pip install --user --break-system-packages bsdiff4
+          BASELINE="/tmp/DiveMakeup-0.7.13-windows-amd64-portable.zip"
+          curl --fail --location --retry 3 --output "$BASELINE" "https://github.com/web-casa/divemakeup/releases/download/v0.7.13/DiveMakeup-0.7.13-windows-amd64-portable.zip"
+          echo "f6eee6dc823beb818876955c75da1c77380329d57a360ce3546d9312e1b77f86  $BASELINE" | sha256sum --check
+          python3 scripts/flydive_delta_build.py "$BASELINE" "dist-ci/DiveMakeup-0.2.0-ci-windows-amd64-portable.zip" "dist-ci/flydive-delta-win-amd64.zip"
+          python3 -c "import hashlib,zipfile; z=zipfile.ZipFile('dist-ci/flydive-delta-win-amd64.zip'); print('MANIFEST_SHA256='+hashlib.sha256(z.read('report.json')).hexdigest())"
+
+      - name: Upload compact Windows delta artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: flydive-delta-win-amd64
+          path: dist-ci/flydive-delta-win-amd64.zip
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Install rpmbuild and Pillow for packaging & visual report
         run: |
           sudo apt-get update
