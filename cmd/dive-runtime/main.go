@@ -806,14 +806,12 @@ func runClassicTask(
 	costSnap := telemetry.DefaultSessionCostTracker().Snapshot()
 	stdoutPayload := struct {
 		classic.RunResult
-		LatencyMs        map[string]telemetry.ClockSummary `json:"latency_ms"`
 		CostNanoUSD      int64 `json:"cost_nano_usd"`
 		CostTokens       int64 `json:"cost_tokens"`
 		CostPricedReqs   int64 `json:"cost_priced_reqs"`
 		CostUnpricedReqs int64 `json:"cost_unpriced_reqs"`
 	}{
 		RunResult:        res,
-		LatencyMs:        latencySummary,
 		CostNanoUSD:      costSnap.TotalNanoUSD,
 		CostTokens:       costSnap.TotalTokens(),
 		CostPricedReqs:   costSnap.PricedRequests,
