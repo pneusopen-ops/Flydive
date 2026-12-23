@@ -141,6 +141,24 @@ func TestDecisionFirstPlannerEscalatesHighRiskCandidate(t *testing.T) {
 	}
 }
 
+func TestDecisionFirstPlannerNeverDowngradesHighRiskIntent(t *testing.T) {
+	engine := &decisionFirstTestEngine{risk: 0.10}
+	planner := NewDecisionFirstPlanner(engine, &decisionFirstTestPlanner{})
+	req := PlanRequest{
+		Prompt: "click Delete permanently",
+		AXElements: []grounding.Element{{
+			Role: "Button", Name: "Delete permanently", Bounds: domain.Rect{X: 1, Y: 1, Width: 50, Height: 20}, Enabled: true,
+		}},
+	}
+	got, err := planner.Plan(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	if got.Action == nil || got.Action.BaseRisk != domain.RiskL3HighRisk {
+		t.Fatalf("deterministic high-risk intent was downgraded: %+v", got.Action)
+	}
+}
+
 func TestDecisionFirstPlannerFallsBackOnAmbiguousRisk(t *testing.T) {
 	engine := &decisionFirstTestEngine{risk: 0.50}
 	fallback := &decisionFirstTestPlanner{}
