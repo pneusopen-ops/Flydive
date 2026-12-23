@@ -31,10 +31,10 @@ func TestLiveSteerDiscardsPlannerResponseForPreviousGoal(t *testing.T) {
 		return domain.ActionResult{ActionID: p.ActionID, Epoch: p.Epoch, Outcome: domain.OutcomeVerified}, nil
 	}}
 	eng, err := classic.NewEngine(classic.Config{
-		SessionID:        "sess-steer",
-		PrincipalID:      "rt-steer",
-		ShareMode:        domain.ShareFollowActive,
-		MaxSteps:         2,
+		SessionID:   "sess-steer",
+		PrincipalID: "rt-steer",
+		ShareMode:   domain.ShareFollowActive,
+		MaxSteps:    2,
 		Observer: &fakeObserver{snap: func(call int) domain.ObservationSnapshot {
 			return cleanObs("obs-steer")
 		}},
@@ -84,7 +84,6 @@ func TestLiveSteerDiscardsPlannerResponseForPreviousGoal(t *testing.T) {
 		t.Fatalf("active prompt = %q", got)
 	}
 }
-
 
 func TestLiveSteerBeforeRunPreservesUpdatedGoal(t *testing.T) {
 	var seenPrompt string
