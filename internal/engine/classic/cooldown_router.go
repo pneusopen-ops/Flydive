@@ -107,7 +107,9 @@ func IsTransientPlannerError(err error) bool {
 			return false
 		}
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, net.ErrClosed) {
+		// A transport-level connection closure can be transient while the caller's context remains
+		// active. Plan() checks ctx.Err() before retrying, so explicit task cancellation still stops.
 		return true
 	}
 	var netErr net.Error
