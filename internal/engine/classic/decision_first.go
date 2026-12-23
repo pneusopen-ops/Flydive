@@ -200,12 +200,12 @@ func decisionFirstChoiceMarginOK(answer decision.Answer) bool {
 func decisionFirstCandidates(req PlanRequest) []decisionFirstCandidate {
 	var out []decisionFirstCandidate
 	prompt := strings.TrimSpace(req.Prompt)
-	if match := decisionFirstURLPattern.FindString(prompt); match != "" {
+	if match := decisionFirstURLPattern.FindString(prompt); match != "" && decisionFirstHasOpenIntent(prompt) {
 		raw := strings.TrimRight(match, ".,;:!?)]}")
 		if parsed, err := url.Parse(raw); err == nil && parsed.Host != "" && (parsed.Scheme == "http" || parsed.Scheme == "https") {
 			out = append(out, decisionFirstCandidate{
 				id:    "open_requested_url",
-				label: "Open the URL explicitly present in the user's goal.",
+				label: fmt.Sprintf("Open the user-requested web address at host %q.", parsed.Hostname()),
 				actions: []domain.Action{{
 					Kind: domain.ActionOpenURL, Text: raw, Summary: "Open requested URL",
 					BaseRisk: domain.RiskL1LowImpact,
@@ -285,9 +285,24 @@ func decisionFirstCandidates(req PlanRequest) []decisionFirstCandidate {
 	return out
 }
 
+func decisionFirstHasOpenIntent(prompt string) bool {
+	lower := strings.ToLower(prompt)
+	for _, negation := range []string{"don't open", "do not open", "never open", "avoid opening", "without opening", "don't visit", "do not visit"} {
+		if strings.Contains(lower, negation) {
+			return false
+		}
+	}
+	for _, verb := range []string{"open ", "visit ", "go to ", "navigate to "} {
+		if strings.Contains(lower, verb) {
+			return true
+		}
+	}
+	return false
+}
+
 func decisionFirstClickableRole(role string) bool {
 	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "button", "push button", "link", "hyperlink", "menu item", "menuitem", "tab", "checkbox", "radio button", "list item", "tree item", "toggle button":
+	case "button", "push button", "pushbutton", "link", "hyperlink", "menu item", "menuitem", "tab", "checkbox", "radio button", "radiobutton", "list item", "listitem", "tree item", "treeitem", "toggle button", "togglebutton":
 		return true
 	default:
 		return false
@@ -296,7 +311,7 @@ func decisionFirstClickableRole(role string) bool {
 
 func decisionFirstTextRole(role string) bool {
 	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "text field", "textbox", "text box", "edit", "search field", "searchbox", "combo box", "combobox":
+	case "text field", "textfield", "textbox", "text box", "edit", "editbox", "search field", "searchfield", "searchbox", "combo box", "combobox":
 		return true
 	default:
 		return false
