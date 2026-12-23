@@ -5247,9 +5247,37 @@ func (a *DesktopApp) submitControlledExecTaskWithOrigin(ctx context.Context, tex
 		return "", context.Canceled
 	}
 	if a.execTaskSubmitting || a.execTaskCancel != nil || a.execTaskJobID != "" {
+		jobID := strings.TrimSpace(a.execTaskJobID)
+		prevGoal := strings.TrimSpace(a.execTaskLastPrompt)
+		prevSummaries := slices.Clone(a.execTaskStepSummaries)
 		a.execTaskMu.Unlock()
 		a.execTaskLifeMu.Unlock()
-		return "", errExecTaskBusy
+		if jobID == "" || strings.TrimSpace(quickInputDraft) == "" {
+			return "", errExecTaskBusy
+		}
+		steerer, ok := client.(interface {
+			SteerExecTask(context.Context, string, string) (uiclient.ExecTaskStatus, error)
+		})
+		if !ok {
+			return "", errExecTaskBusy
+		}
+		steeredGoal := trimmed
+		if prevGoal != "" {
+			steeredGoal = speech.MergeRevisedGoal(prevGoal, trimmed, prevSummaries)
+		}
+		st, steerErr := steerer.SteerExecTask(callCtx, jobID, steeredGoal)
+		if steerErr != nil {
+			return "", steerErr
+		}
+		a.execTaskMu.Lock()
+		if a.execTaskJobID == jobID {
+			a.execTaskLastPrompt = steeredGoal
+		}
+		a.execTaskMu.Unlock()
+		if taskID := strings.TrimSpace(st.TaskID); taskID != "" {
+			return taskID, nil
+		}
+		return jobID, nil
 	}
 	a.execTaskGen++
 	myGen := a.execTaskGen
@@ -5662,9 +5690,10 @@ const (
 	execVisualPollInterval          = 28 * time.Millisecond
 	cursorCompanionActiveInterval   = 16 * time.Millisecond
 	cursorCompanionIdleInterval     = 45 * time.Millisecond
+	cursorCompanionTrailDuration    = 45 * time.Millisecond
 	fastActionSynthExecutingHold    = 200 * time.Millisecond
-	pointerActionTargetHold         = 400 * time.Millisecond
-	fastActionTargetHold            = 440 * time.Millisecond
+	pointerActionTargetHold         = 200 * time.Millisecond
+	fastActionTargetHold            = 220 * time.Millisecond
 	cursorCompanionActionSameDistPx = 8.0
 )
 
@@ -6038,8 +6067,8 @@ func (a *DesktopApp) stepCursorCompanionOnce(now time.Time) (keepRunning bool, n
 			a.execCompanionLastMove = now
 		}
 	}
-	// Prune trail older than 175ms.
-	cutoff := now.Add(-defaultFluidTrailDuration)
+	// Keep only a short motion hint so the companion does not visibly chase the user's pointer.
+	cutoff := now.Add(-cursorCompanionTrailDuration)
 	keep := 0
 	for keep < len(a.execCompanionTrail) && a.execCompanionTrail[keep].at.Before(cutoff) {
 		keep++
@@ -6859,24 +6888,17 @@ func (a *DesktopApp) handleUserTranscript(ep uint64, turnID, text string) {
 		}
 		return
 	}
-	// Mid-flight revision ("不对，改成..." / "wait, click...") cancels the active job and submits
-	// the merged revised goal preserving completed steps; only shows queued notice on submit success.
+	// Mid-flight revision updates the active task goal. Verified steps remain in the same engine run.
 	if analysis.HasRevisionCue && (a.turnBusy.Load() || a.isExecTaskActiveOrSubmitting()) {
 		if a.Core != nil {
 			a.Core.EvaluateUserUtterance(trimmed, true, tutor.MomentBothSpeaking)
 		}
 		if a.isExecTaskActiveOrSubmitting() && a.isExecModeActive() {
-			a.execTaskMu.Lock()
-			prevGoal := strings.TrimSpace(a.execTaskLastPrompt)
-			prevSummaries := slices.Clone(a.execTaskStepSummaries)
-			prevJobID := a.execTaskJobID
-			a.execTaskMu.Unlock()
 			revised := strings.TrimSpace(analysis.RevisedInstruction)
 			if revised == "" {
 				revised = trimmed
 			}
-			mergedGoal := speech.MergeRevisedGoal(prevGoal, revised, prevSummaries)
-			go a.reviseControlledExecTask(mergedGoal, prevJobID, prevSummaries)
+			a.queueControlledExecGoalRevision(revised)
 		}
 		return
 	}
@@ -6898,10 +6920,8 @@ func (a *DesktopApp) handleUserTranscript(ep uint64, turnID, text string) {
 	isStandalone := a.Core != nil && a.Core.IsStandaloneSTTSession()
 	isBatchFinal := a.Core != nil && a.Core.IsBatchFinalUserTranscriptSession()
 	if isStandalone || isBatchFinal {
-		if a.isExecTaskActiveOrSubmitting() {
-			if a.Logger != nil {
-				a.Logger.Debug("ignoring final voice transcript while controlled execution task is active", "epoch", ep)
-			}
+		if a.isExecTaskActiveOrSubmitting() && a.isExecModeActive() {
+			a.queueControlledExecGoalRevision(trimmed)
 			return
 		}
 		voiceCancelGen := a.currentExecVoiceCancelGen()
@@ -6958,7 +6978,23 @@ func (a *DesktopApp) handleUserTranscript(ep uint64, turnID, text string) {
 	a.queueRealtimeVoiceExecTranscript(ep, turnID, trimmed)
 }
 
-func (a *DesktopApp) reviseControlledExecTask(mergedGoal, prevJobID string, prevSummaries []string) {
+func (a *DesktopApp) queueControlledExecGoalRevision(revised string) {
+	if a == nil || strings.TrimSpace(revised) == "" || !a.isExecModeActive() {
+		return
+	}
+	a.execTaskMu.Lock()
+	prevGoal := strings.TrimSpace(a.execTaskLastPrompt)
+	prevSummaries := slices.Clone(a.execTaskStepSummaries)
+	prevJobID := strings.TrimSpace(a.execTaskJobID)
+	a.execTaskMu.Unlock()
+	mergedGoal := strings.TrimSpace(revised)
+	if prevGoal != "" {
+		mergedGoal = speech.MergeRevisedGoal(prevGoal, mergedGoal, prevSummaries)
+	}
+	go a.steerControlledExecTask(mergedGoal, prevJobID, prevSummaries)
+}
+
+func (a *DesktopApp) steerControlledExecTask(mergedGoal, prevJobID string, prevSummaries []string) {
 	if a == nil || strings.TrimSpace(mergedGoal) == "" || !a.isExecModeActive() {
 		return
 	}
@@ -6966,28 +7002,31 @@ func (a *DesktopApp) reviseControlledExecTask(mergedGoal, prevJobID string, prev
 	if client == nil {
 		return
 	}
-	a.cancelControlledExecTaskInternal(false, false)
-	if strings.TrimSpace(prevJobID) != "" {
-		cCtx, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_, _ = client.CancelExecTask(cCtx, strings.TrimSpace(prevJobID))
-		cCancel()
+	steerer, ok := client.(interface {
+		SteerExecTask(context.Context, string, string) (uiclient.ExecTaskStatus, error)
+	})
+	if !ok {
+		return
 	}
-	if _, err := a.submitControlledExecTaskWithOrigin(context.Background(), mergedGoal, nil, ""); err != nil {
+	steerCtx, steerCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	st, err := steerer.SteerExecTask(steerCtx, strings.TrimSpace(prevJobID), mergedGoal)
+	steerCancel()
+	if err != nil {
 		if a.Logger != nil && !errors.Is(err, context.Canceled) {
-			a.Logger.Warn("submit revised controlled execution task failed", "err", err)
+			a.Logger.Warn("send live controlled execution goal update failed", "err", err)
 		}
 		return
 	}
-	if len(prevSummaries) > 0 {
-		a.execTaskMu.Lock()
-		if a.execTaskSubmitting || a.execTaskCancel != nil || a.execTaskJobID != "" {
-			merged := append(slices.Clone(prevSummaries), a.execTaskStepSummaries...)
-			if len(merged) > 16 {
-				merged = merged[len(merged)-16:]
-			}
-			a.execTaskStepSummaries = merged
+	a.execTaskMu.Lock()
+	if a.execTaskJobID == "" || strings.TrimSpace(prevJobID) == "" || a.execTaskJobID == strings.TrimSpace(prevJobID) {
+		a.execTaskLastPrompt = mergedGoal
+		if len(prevSummaries) > 0 && len(a.execTaskStepSummaries) == 0 {
+			a.execTaskStepSummaries = slices.Clone(prevSummaries)
 		}
-		a.execTaskMu.Unlock()
+	}
+	a.execTaskMu.Unlock()
+	if a.Logger != nil {
+		a.Logger.Info("live controlled execution goal updated", "job_id", st.JobID, "prompt_bytes", len(mergedGoal))
 	}
 	if a.Dispatcher != nil {
 		hint := v0710Label(a.currentLangSnapshot(), "voice_revision_queued")
@@ -7010,12 +7049,6 @@ func (a *DesktopApp) reviseControlledExecTask(mergedGoal, prevJobID string, prev
 
 func (a *DesktopApp) queueRealtimeVoiceExecTranscript(ep uint64, turnID, trimmed string) {
 	if a == nil || trimmed == "" || !a.isExecModeActive() {
-		return
-	}
-	if a.isExecTaskActiveOrSubmitting() {
-		if a.Logger != nil {
-			a.Logger.Debug("ignoring realtime voice transcript while controlled execution task is active", "epoch", ep)
-		}
 		return
 	}
 	var (
@@ -7142,7 +7175,13 @@ func (a *DesktopApp) flushRealtimeVoiceExecTask(gen, epoch, cancelGen uint64) {
 }
 
 func (a *DesktopApp) dispatchRealtimeVoicePrompt(prompt string, epoch, cancelGen, voiceTok uint64) {
-	if prompt == "" || !a.isExecModeActive() || a.isExecTaskActiveOrSubmitting() || a.currentExecVoiceCancelGen() != cancelGen {
+	if prompt == "" || !a.isExecModeActive() || a.currentExecVoiceCancelGen() != cancelGen {
+		a.clearPreExecutionThinkingVisualIfToken(voiceTok)
+		a.clearPreExecutionLiveBarThinking()
+		return
+	}
+	if a.isExecTaskActiveOrSubmitting() {
+		a.queueControlledExecGoalRevision(prompt)
 		a.clearPreExecutionThinkingVisualIfToken(voiceTok)
 		a.clearPreExecutionLiveBarThinking()
 		return
@@ -7346,16 +7385,9 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 		}
 	}
 
+	// Show the proposed action target directly. Starting this marker from the user's live
+	// cursor made it look like the AI cursor was lagging behind or following the user.
 	var glideOrigin *domain.Point
-	if bound && !cursorFollow && hasLivePt && isPointerActionKind(av.ActionKind) && av.ActionKind != "drag" && av.Phase != "takeover" && av.Phase != "denied" {
-		if liveDisp, liveGeom, liveMeta, liveBound := a.resolveLogicalDisplayForPoint(livePt); liveBound && liveDisp == targetDispID {
-			curOv := projectLogicalPointToOverlay(livePt, liveGeom, liveMeta)
-			if curOv.Valid() && targetPt.Valid() && math.Hypot(targetPt.X-curOv.X, targetPt.Y-curOv.Y) >= fluidGlideMinDistDIP {
-				originCopy := curOv
-				glideOrigin = &originCopy
-			}
-		}
-	}
 
 	lang := a.currentLangSnapshot()
 	fb := &ActionFeedbackVisual{
@@ -7370,6 +7402,7 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 		Lang:         lang,
 		GlideOrigin:  glideOrigin,
 		CursorFollow: cursorFollow,
+		DisableGlide: hasLivePt && hasConcreteTarget && isPointerActionKind(av.ActionKind),
 	}
 	if cursorFollow {
 		fb.Trail = []domain.Point{targetPt}

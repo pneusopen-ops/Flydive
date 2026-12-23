@@ -54,8 +54,11 @@ fi
 
 unformatted="$("$GOFMT_BIN" -l .)"
 if [[ -n "$unformatted" ]]; then
-  echo "FAIL: unformatted Go files detected:" >&2
+  echo "FAIL: unformatted Go files detected. gofmt diff follows:" >&2
   echo "$unformatted" >&2
+  while IFS= read -r file; do
+    [[ -z "$file" ]] || "$GOFMT_BIN" -d "$file" >&2
+  done <<< "$unformatted"
   exit 1
 fi
 

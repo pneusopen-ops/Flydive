@@ -132,7 +132,13 @@ func TestV079_CursorCompanionFollowsLiveMouseWhileThinking(t *testing.T) {
 	_ = tutor.OverlayGeometry{}
 }
 
-func TestV079_FastPointerClickGlidesFromLiveCursorAndClearsWhenIdle(t *testing.T) {
+func TestV079_FastPointerClickShowsTargetWithoutFollowingLiveCursorAndClearsWhenIdle(t *testing.T) {
+	if cursorCompanionTrailDuration > 50*time.Millisecond {
+		t.Fatalf("cursor companion trail = %s, want at most 50ms", cursorCompanionTrailDuration)
+	}
+	if pointerActionTargetHold > 250*time.Millisecond || fastActionTargetHold > 250*time.Millisecond {
+		t.Fatalf("pointer feedback hold is too long: pointer=%s fast=%s", pointerActionTargetHold, fastActionTargetHold)
+	}
 	stub := &stubExecTaskClient{}
 	app, _, ovMgr, ovStore := newV078SkydiveTestApp(t, stub)
 	ovMgr.SetActionMotionMode(config.ActionMotionFull)
@@ -172,7 +178,7 @@ func TestV079_FastPointerClickGlidesFromLiveCursorAndClearsWhenIdle(t *testing.T
 		t.Fatal("expected fast completed click to apply")
 	}
 
-	// Must immediately synthesize "executing" comet-glide from (460, 340) -> (820, 510).
+	// Must immediately synthesize "executing" feedback at the action target.
 	execFB := ovStore.VisualOptions().ActionFeedback
 	if execFB == nil || execFB.Phase != "executing" || execFB.ActionKind != "click" {
 		t.Fatalf("expected synthesized executing click, got %+v", execFB)
@@ -180,14 +186,14 @@ func TestV079_FastPointerClickGlidesFromLiveCursorAndClearsWhenIdle(t *testing.T
 	if execFB.CursorFollow {
 		t.Fatal("targeted pointer click must hold target, not CursorFollow")
 	}
-	if execFB.GlideOrigin == nil || execFB.GlideOrigin.X != 460 || execFB.GlideOrigin.Y != 340 {
-		t.Fatalf("expected GlideOrigin=(460, 340), got %+v", execFB.GlideOrigin)
+	if execFB.GlideOrigin != nil {
+		t.Fatalf("target feedback must not animate from the user's live cursor, got %+v", execFB.GlideOrigin)
 	}
 	if execFB.Target.X != 820 || execFB.Target.Y != 510 {
 		t.Fatalf("expected Target=(820, 510), got (%.1f, %.1f)", execFB.Target.X, execFB.Target.Y)
 	}
 
-	// Even if user nudges the mouse while the synthesized glide holds, target MUST NOT be overwritten.
+	// Even if the user moves the physical cursor, the planned target stays visible.
 	ptMu.Lock()
 	curPt = domain.Point{X: 500, Y: 300}
 	ptMu.Unlock()

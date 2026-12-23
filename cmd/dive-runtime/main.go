@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -200,31 +201,120 @@ type stdinBootstrapPayload struct {
 	Prompt     string `json:"prompt"`
 }
 
-func readStdinBootstrap(r io.Reader) (stdinBootstrapPayload, error) {
-	raw, err := io.ReadAll(io.LimitReader(r, maxStdinBootstrapBytes+1))
-	if err != nil {
-		return stdinBootstrapPayload{}, fmt.Errorf("read stdin bootstrap: %w", err)
+func readStdinBootstrap(r io.Reader) (stdinBootstrapPayload, *bufio.Reader, error) {
+	br, ok := r.(*bufio.Reader)
+	if !ok {
+		br = bufio.NewReaderSize(r, 4*1024)
 	}
-	defer clear(raw)
-	if len(raw) == 0 || len(raw) > maxStdinBootstrapBytes {
-		return stdinBootstrapPayload{}, fmt.Errorf("stdin bootstrap payload must be 1..%d bytes", maxStdinBootstrapBytes)
+	line := make([]byte, 0, 4*1024)
+	for {
+		fragment, err := br.ReadSlice('\n')
+		if len(line)+len(fragment) > maxStdinBootstrapBytes {
+			clear(line)
+			return stdinBootstrapPayload{}, nil, fmt.Errorf("stdin bootstrap payload must be at most %d bytes", maxStdinBootstrapBytes)
+		}
+		line = append(line, fragment...)
+		switch err {
+		case nil:
+			goto decode
+		case bufio.ErrBufferFull:
+			continue
+		case io.EOF:
+			if len(line) == 0 {
+				return stdinBootstrapPayload{}, nil, errors.New("stdin bootstrap payload is empty")
+			}
+			goto decode
+		default:
+			clear(line)
+			return stdinBootstrapPayload{}, nil, fmt.Errorf("read stdin bootstrap: %w", err)
+		}
 	}
+
+decode:
+	defer clear(line)
 	var payload stdinBootstrapPayload
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&payload); err != nil {
-		return stdinBootstrapPayload{}, fmt.Errorf("decode stdin bootstrap JSON: %w", err)
+		return stdinBootstrapPayload{}, nil, fmt.Errorf("decode stdin bootstrap JSON: %w", err)
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
-		return stdinBootstrapPayload{}, errors.New("unexpected trailing data in stdin bootstrap")
+		return stdinBootstrapPayload{}, nil, errors.New("unexpected trailing data in stdin bootstrap")
 	}
 	payload.TicketPath = strings.TrimSpace(payload.TicketPath)
 	payload.Prompt = strings.TrimSpace(payload.Prompt)
 	if payload.TicketPath == "" || payload.Prompt == "" {
-		return stdinBootstrapPayload{}, errors.New("stdin bootstrap requires non-empty ticket_path and prompt")
+		return stdinBootstrapPayload{}, nil, errors.New("stdin bootstrap requires non-empty ticket_path and prompt")
 	}
-	return payload, nil
+	return payload, br, nil
+}
+
+const (
+	maxStdinSteerPromptBytes = 64 * 1024
+	maxStdinControlLineBytes = 512 * 1024
+)
+
+func decodeStdinControlLine(line []byte) (string, string, error) {
+	if len(line) == 0 || len(line) > maxStdinControlLineBytes {
+		return "", "", fmt.Errorf("runtime control line must be 1..%d bytes", maxStdinControlLineBytes)
+	}
+	var msg struct {
+		Action string `json:"action"`
+		Prompt string `json:"prompt"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&msg); err != nil {
+		return "", "", fmt.Errorf("decode runtime control JSON: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return "", "", errors.New("unexpected trailing data in runtime control line")
+	}
+	if strings.TrimSpace(msg.Action) != "steer" {
+		return "", "", errors.New("unsupported runtime control action")
+	}
+	msg.Prompt = strings.TrimSpace(msg.Prompt)
+	if msg.Prompt == "" || len(msg.Prompt) > maxStdinSteerPromptBytes {
+		return "", "", fmt.Errorf("runtime steering prompt must be 1..%d bytes", maxStdinSteerPromptBytes)
+	}
+	return msg.Action, msg.Prompt, nil
+}
+
+func readStdinSteering(ctx context.Context, r *bufio.Reader, eng *classic.Engine, logger *slog.Logger, progressMu *sync.Mutex) {
+	if r == nil || eng == nil {
+		return
+	}
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 4*1024), maxStdinControlLineBytes)
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return
+		}
+		action, prompt, err := decodeStdinControlLine(scanner.Bytes())
+		if err != nil {
+			if logger != nil {
+				logger.Warn("rejecting invalid runtime control message", "err", err)
+			}
+			continue
+		}
+		if action == "steer" {
+			before := eng.ActivePrompt()
+			eng.Steer(prompt)
+			if eng.ActivePrompt() != before {
+				if progressMu != nil {
+					emitProgressLine(os.Stderr, progressMu, "planning", 0, "Live goal updated. Replanning from the current desktop state.")
+				}
+				if logger != nil {
+					logger.Info("runtime accepted live goal update", "prompt_bytes", len(prompt))
+				}
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil && ctx.Err() == nil && logger != nil {
+		logger.Warn("runtime live goal input ended with an error", "err", err)
+	}
 }
 
 func parseExcludePIDs(single int, csv string) ([]int, error) {
@@ -379,6 +469,7 @@ func runClassicTask(
 	maxSteps int,
 	approvalWait time.Duration,
 	resumeCheckpointFile string,
+	steerInput io.Reader,
 ) int {
 	shareMode, err := parseShareMode(shareModeStr)
 	if err != nil {
@@ -608,6 +699,11 @@ func runClassicTask(
 		}
 	}
 	decider := buildRuntimeDecisionRouterWithPolicy(persistedCfg.Decision, persistedCfg.LocalLLM, secReader, persistedCfg.Privacy.AllowLANPlaintextHTTP, logger)
+	if persistedCfg.Decision.EffectiveBackend() == config.DecisionBackendGemini &&
+		persistedCfg.Decision.EffectiveStrategy() != config.DecisionStrategyLocalOnly {
+		planner = classic.NewDecisionFirstPlanner(decider, planner)
+		logger.Info("enabled bounded Gemini Decision 2 action fast path", "fallback", resolved.Model, "fallback_source", resolved.Source)
+	}
 	vlmGrounder := buildRuntimeVLMGrounderWithPolicy(persistedCfg.Grounding, persistedCfg.LocalLLM, secReader, persistedCfg.Privacy.AllowLANPlaintextHTTP, logger)
 
 	fullAutoVM := persistedCfg.Execution.EffectiveStartupMode() == config.ExecutionModeAuto &&
@@ -686,6 +782,7 @@ func runClassicTask(
 	}
 
 	var progressMu sync.Mutex
+	clockTracker := telemetry.NewSixClockTracker(512)
 	eng, err := classic.NewEngine(classic.Config{
 		SessionID:             lease.SessionID,
 		PrincipalID:           ticket.PrincipalID,
@@ -700,6 +797,7 @@ func runClassicTask(
 		Steps:                 &ipcStepPersistence{client: client, claimGen: claim.ClaimGen},
 		ExclusionHealthy:      obsAdapter.Healthy,
 		EpochCheck:            epochCheck,
+		Clocks:                clockTracker,
 		GroundingMode:         groundingMode,
 		VLMGrounder:           vlmGrounder,
 		AXSnapshotFn:          axSnapshotFn,
@@ -741,7 +839,15 @@ func runClassicTask(
 		logger.Error("init classic engine failed", "err", err)
 		return 1
 	}
+	if steerInput != nil {
+		steerReader, ok := steerInput.(*bufio.Reader)
+		if !ok {
+			steerReader = bufio.NewReader(steerInput)
+		}
+		go readStdinSteering(ctx, steerReader, eng, logger, &progressMu)
+	}
 
+	runStarted := time.Now()
 	var res classic.RunResult
 	var runErr error
 	if strings.TrimSpace(resumeCheckpointFile) != "" {
@@ -759,6 +865,9 @@ func runClassicTask(
 	} else {
 		res, runErr = eng.Run(ctx, taskID, prompt, lease.Epoch)
 	}
+	clockTracker.Record(telemetry.ClockApp, time.Since(runStarted))
+	latencySummary := clockTracker.Summary()
+	logger.Info("classic stage latency summary", "latency_ms", latencySummary)
 
 	// Codex P1-4: On RunPausedApproval, keep the authenticated IPC connection + write lease + heartbeat
 	// ALIVE until the approval window finishes or times out so pending challenges are NOT deleted by EOF!
@@ -841,7 +950,7 @@ func main() {
 	classicDisplayIDs := flag.String("classic-display-ids", "", "Comma-separated authorized display IDs for pinned/explicit share modes")
 	classicExcludePID := flag.Int("classic-exclude-pid", 0, "Optional companion GUI PID to exclude from Classic capture")
 	classicExcludePIDs := flag.String("classic-exclude-pids", "", "Optional comma-separated companion PIDs to exclude from Classic capture")
-	stdinBootstrap := flag.Bool("stdin-bootstrap", false, "Read bounded JSON {\"ticket_path\":\"...\",\"prompt\":\"...\"} once from stdin (mutually exclusive with -ticket-file, -classic-prompt-stdin, -proposal-file -)")
+	stdinBootstrap := flag.Bool("stdin-bootstrap", false, "Read a bounded bootstrap JSON line and then live steering control lines from stdin (mutually exclusive with -ticket-file, -classic-prompt-stdin, -proposal-file -)")
 	classicMaxSteps := flag.Int("classic-max-steps", 8, "Maximum discrete Classic Engine iterations")
 	classicApprovalWait := flag.Duration("classic-approval-wait", defaultApprovalWait, "Keep IPC lease alive while awaiting isolated approval decision")
 	classicResumeCheckpoint := flag.String("classic-resume-checkpoint", "", "Optional CheckpointState JSON file for fail-closed Classic Engine resume")
@@ -867,12 +976,12 @@ func main() {
 			logger.Error("parse exclude PIDs failed", "err", pErr)
 			os.Exit(1)
 		}
-		boot, bErr := readStdinBootstrap(os.Stdin)
+		boot, steerReader, bErr := readStdinBootstrap(os.Stdin)
 		if bErr != nil {
 			logger.Error("read stdin bootstrap failed", "err", bErr)
 			os.Exit(1)
 		}
-		os.Exit(runClassicTask(logger, *configPath, boot.TicketPath, *classicTaskID, boot.Prompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint))
+		os.Exit(runClassicTask(logger, *configPath, boot.TicketPath, *classicTaskID, boot.Prompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint, steerReader))
 	}
 
 	if *readonlyBridge {
@@ -900,7 +1009,7 @@ func main() {
 			logger.Error("load classic prompt failed: empty task goal")
 			os.Exit(1)
 		}
-		os.Exit(runClassicTask(logger, *configPath, *ticketFile, *classicTaskID, resolvedPrompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint))
+		os.Exit(runClassicTask(logger, *configPath, *ticketFile, *classicTaskID, resolvedPrompt, *classicProvider, *classicEndpoint, *classicModel, *classicKeyEnv, *classicShareMode, *classicDisplayIDs, excludePIDs, *classicMaxSteps, *classicApprovalWait, *classicResumeCheckpoint, nil))
 	}
 
 	if *ticketFile != "" {

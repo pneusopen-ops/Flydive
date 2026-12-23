@@ -30,8 +30,8 @@ const (
 	defaultUnchangedScreenLimit   = 2
 	maxAllowedUnchangedLimit      = 5
 	unchangedBucketDeltaThreshold = 8
-	defaultInterStepSettleDelay   = 80 * time.Millisecond
-	defaultPostScrollSettleDelay  = 170 * time.Millisecond
+	defaultInterStepSettleDelay   = 30 * time.Millisecond
+	defaultPostScrollSettleDelay  = 100 * time.Millisecond
 	postScrollMotionGuardWindow   = 1500 * time.Millisecond
 	postScrollMotionGuardTimeout  = 120 * time.Millisecond
 	postScrollMotionGuardInterval = 25 * time.Millisecond
@@ -205,8 +205,8 @@ type Config struct {
 	AXSnapshotFn           func(ctx context.Context, pid int) (elements []grounding.Element, truncated bool) // Preferred over AXElementsFn so Truncated propagates fail-closed (Pi Shard 2 P1-1).
 	MaxImagesPerTask       int                                                                               // Optional per-task ceiling on screenshots passed to Planner (0 = unrestricted/planner-controlled).
 	MaxImageBytesPerTask   int64                                                                             // Optional per-task byte ceiling on screenshots passed to Planner (0 = unrestricted/planner-controlled).
-	InterStepSettleDelay   time.Duration                                                                     // Default 80ms between micro-batch sub-actions after click/hotkey/focus_window/open_app/open_url; negative disables delay.
-	PostScrollSettleDelay  time.Duration                                                                     // Default 170ms after ActionScroll before next capture; negative disables delay.
+	InterStepSettleDelay   time.Duration                                                                     // Default 30ms between micro-batch sub-actions after click/hotkey/focus_window/open_app/open_url; negative disables delay.
+	PostScrollSettleDelay  time.Duration                                                                     // Default 100ms after ActionScroll before next capture; negative disables delay.
 	AllowSensitiveTargets  bool                                                                              // Allows observing/driving sensitive/secure-input targets in unattended full_auto VM mode (lockscreens remain blocked).
 	WaitApproval           func(ctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error)
 	OnProgress             func(stage string, step int, detail string)
@@ -231,6 +231,7 @@ type Engine struct {
 	cfg            Config
 	steerMu        sync.Mutex
 	activePrompt   string
+	promptRevision uint64
 	completedSteps []StepTranscript
 }
 
@@ -245,18 +246,32 @@ func (e *Engine) Steer(revisedInstruction string) {
 		return
 	}
 	e.steerMu.Lock()
-	e.activePrompt = clean
+	if e.activePrompt != clean {
+		e.activePrompt = clean
+		e.promptRevision++
+	}
 	e.steerMu.Unlock()
 }
 
 // ActivePrompt returns the current active task goal (reflecting any mid-flight Steer update).
 func (e *Engine) ActivePrompt() string {
+	prompt, _ := e.ActivePromptSnapshot()
+	return prompt
+}
+
+// ActivePromptSnapshot returns the active goal and monotonic revision under one lock.
+func (e *Engine) ActivePromptSnapshot() (string, uint64) {
 	if e == nil {
-		return ""
+		return "", 0
 	}
 	e.steerMu.Lock()
 	defer e.steerMu.Unlock()
-	return e.activePrompt
+	return e.activePrompt, e.promptRevision
+}
+
+func (e *Engine) activePromptRevision() uint64 {
+	_, revision := e.ActivePromptSnapshot()
+	return revision
 }
 
 // CompletedStepsSummary returns a snapshot of all already verified steps preserved across steering.
@@ -277,7 +292,10 @@ func (e *Engine) initSteerState(prompt string, priorTranscript []StepTranscript)
 		}
 	}
 	e.steerMu.Lock()
-	e.activePrompt = strings.TrimSpace(prompt)
+	if e.promptRevision == 0 || strings.TrimSpace(e.activePrompt) == "" {
+		e.activePrompt = strings.TrimSpace(prompt)
+		e.promptRevision = 0
+	}
 	e.completedSteps = verified
 	e.steerMu.Unlock()
 }
@@ -493,7 +511,7 @@ func (e *Engine) runInternal(
 		Transcript: slices.Clone(priorTranscript),
 	}
 	e.initSteerState(prompt, priorTranscript)
-	lastPromptSeen := e.ActivePrompt()
+	lastPromptSeen, _ := e.ActivePromptSnapshot()
 
 	consecutiveRefusals := 0
 	consecutiveUnchanged := 0
@@ -555,7 +573,11 @@ func (e *Engine) runInternal(
 
 	// Zero-LLM desktop micro-command fast-path on fresh task start.
 	if len(priorTranscript) == 0 && startSeq == 1 {
-		if microAct, doneSummary, ok := MatchDesktopMicroCommand(prompt, runtime.GOOS); ok {
+		microPrompt := e.ActivePrompt()
+		if microPrompt == "" {
+			microPrompt = prompt
+		}
+		if microAct, doneSummary, ok := MatchDesktopMicroCommand(microPrompt, runtime.GOOS); ok {
 			return e.runMicroCommandFastPath(ctx, taskID, startEpoch, startSeq, microAct, doneSummary, &res, &nextSeq, buildCheckpoint, commitOpenedBrowser)
 		}
 	}
@@ -622,6 +644,7 @@ func (e *Engine) runInternal(
 	// neither create actionID gaps nor inflate StepsRun (Pi Shard 2 P2-6).
 	seq := startSeq
 	maxLoopTurns := e.cfg.MaxSteps + e.cfg.MaxConsecutiveRefusals
+taskLoop:
 	for turn := 0; turn < maxLoopTurns && res.StepsRun < e.cfg.MaxSteps; turn++ {
 		nextSeq = seq
 		if err := ctx.Err(); err != nil {
@@ -747,7 +770,7 @@ func (e *Engine) runInternal(
 				topAX = filterAndCapAXElements(rawAXEls, before.ActiveWindow.Bounds, maxPlannerAXElements)
 			}
 		}
-		curPrompt := e.ActivePrompt()
+		curPrompt, curPromptRevision := e.ActivePromptSnapshot()
 		if curPrompt == "" {
 			curPrompt = prompt
 		}
@@ -866,6 +889,7 @@ func (e *Engine) runInternal(
 		)
 		planTerminal := false
 		planRefused := false
+		steerRestart := false
 		schemaRetries := 0
 		antiRepeatRetried := false
 		for planAttempt := 0; ; planAttempt++ {
@@ -906,6 +930,11 @@ func (e *Engine) runInternal(
 				AdvisoryHint:     repairHint,
 				OmitScreenshot:   omitScreenshot,
 			})
+			_, latestPromptRevision := e.ActivePromptSnapshot()
+			if latestPromptRevision != curPromptRevision {
+				steerRestart = true
+				break
+			}
 			if e.cfg.Clocks != nil {
 				e.cfg.Clocks.Record(telemetry.ClockInf, time.Since(tInf))
 			}
@@ -1022,6 +1051,14 @@ func (e *Engine) runInternal(
 			}
 			break
 		}
+		if steerRestart {
+			// A goal change arrived while planning. Discard that response and observe again.
+			continue taskLoop
+		}
+		if e.activePromptRevision() != curPromptRevision {
+			// A goal change arrived while validating the plan. Do not dispatch its stale action.
+			continue taskLoop
+		}
 		if planRefused {
 			consecutiveRefusals++
 			if consecutiveRefusals >= e.cfg.MaxConsecutiveRefusals {
@@ -1107,6 +1144,9 @@ func (e *Engine) runInternal(
 
 	batchLoop:
 		for bi, rawAct := range batchActions {
+			if e.activePromptRevision() != curPromptRevision {
+				continue taskLoop
+			}
 			if bi > 0 {
 				if res.StepsRun >= e.cfg.MaxSteps {
 					break
@@ -1219,21 +1259,36 @@ func (e *Engine) runInternal(
 				}
 			}
 
-			riskEval := decision.EvaluateRiskFailClosed(
-				ctx,
-				e.cfg.Decider,
-				&stepBefore,
-				act.BaseRisk,
-				decision.Question{
-					Name:         "risk",
-					Kind:         decision.KindPredicate,
-					Instructions: "Does this planned desktop action involve sensitive credentials, payment, deletion, or unexpected UI state?",
-				},
-				0.70,
-				0.60,
-			)
+			riskEval := decision.RiskEvaluation{EffectiveRisk: act.BaseRisk}
+			if plan.decisionRiskChecked {
+				// Decision 2 answered the selected candidate's risk question in the same bounded
+				// request as action selection. Preserve the deterministic action baseline and only
+				// allow the model result to escalate it.
+				if plan.decisionRisk > riskEval.EffectiveRisk {
+					riskEval.EffectiveRisk = plan.decisionRisk
+					riskEval.Escalated = true
+				}
+			} else {
+				riskEval = decision.EvaluateRiskFailClosed(
+					ctx,
+					e.cfg.Decider,
+					&stepBefore,
+					act.BaseRisk,
+					decision.Question{
+						Name:         "risk",
+						Kind:         decision.KindPredicate,
+						Instructions: "Does this planned desktop action involve sensitive credentials, payment, deletion, or unexpected UI state?",
+					},
+					0.70,
+					0.60,
+				)
+			}
 			if riskEval.EffectiveRisk > act.BaseRisk {
 				act.BaseRisk = riskEval.EffectiveRisk
+			}
+			if e.activePromptRevision() != curPromptRevision {
+				// A goal change arrived during grounding or risk evaluation. Restart before persistence.
+				continue taskLoop
 			}
 
 			// 4. Deterministic logical step actionID (independent of epoch!) persisted BEFORE proposing to SafetyBroker

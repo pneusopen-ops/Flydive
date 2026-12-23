@@ -35,6 +35,9 @@ type stubExecTaskClient struct {
 	statusQueue  []uiclient.ExecTaskStatus
 	lastStatus   uiclient.ExecTaskStatus
 	runHook      func(ctx context.Context, prompt, shareMode string, displayIDs []string, maxSteps int) (uiclient.ExecTaskStatus, error)
+	steerJobs    []string
+	steerPrompts []string
+	steerHook    func(ctx context.Context, jobID, prompt string) (uiclient.ExecTaskStatus, error)
 	cancelJobs   []string
 	cancelHook   func(ctx context.Context, jobID string) (uiclient.ExecTaskStatus, error)
 	stopCount    atomic.Int32
@@ -87,6 +90,18 @@ func (s *stubExecTaskClient) ExecTaskStatus(_ context.Context, _ string) (uiclie
 		}
 	}
 	return st, nil
+}
+
+func (s *stubExecTaskClient) SteerExecTask(ctx context.Context, jobID, prompt string) (uiclient.ExecTaskStatus, error) {
+	s.mu.Lock()
+	s.steerJobs = append(s.steerJobs, jobID)
+	s.steerPrompts = append(s.steerPrompts, prompt)
+	hook := s.steerHook
+	s.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, jobID, prompt)
+	}
+	return uiclient.ExecTaskStatus{JobID: jobID, State: "running"}, nil
 }
 
 func (s *stubExecTaskClient) CancelExecTask(ctx context.Context, jobID string) (uiclient.ExecTaskStatus, error) {

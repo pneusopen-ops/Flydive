@@ -285,6 +285,7 @@ func equalActionFeedback(a, b *ActionFeedbackVisual) bool {
 		a.MorphFactor != b.MorphFactor ||
 		a.SpinAngleDeg != b.SpinAngleDeg ||
 		a.CursorFollow != b.CursorFollow ||
+		a.DisableGlide != b.DisableGlide ||
 		a.SpeedPxSec != b.SpeedPxSec ||
 		!slices.Equal(a.Trail, b.Trail) {
 		return false
