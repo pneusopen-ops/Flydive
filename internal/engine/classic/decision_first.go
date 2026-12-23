@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/web-casa/divemakeup/internal/decision"
-	"github.com/web-casa/divemakeup/internal/decision/grounding"
 	"github.com/web-casa/divemakeup/internal/domain"
 )
 
@@ -157,7 +156,9 @@ func (p *DecisionFirstPlanner) Plan(ctx context.Context, req PlanRequest) (PlanD
 
 	actions := append([]domain.Action(nil), chosen.actions...)
 	for i := range actions {
-		actions[i].TargetWindowID = req.Observation.ActiveWindow.WindowID
+		if actions[i].Kind != domain.ActionOpenURL && actions[i].Kind != domain.ActionOpenApp {
+			actions[i].TargetWindowID = req.Observation.ActiveWindow.WindowID
+		}
 		if actions[i].BaseRisk < domain.RiskL1LowImpact {
 			actions[i].BaseRisk = domain.RiskL1LowImpact
 		}
@@ -281,11 +282,6 @@ func decisionFirstCandidates(req PlanRequest) []decisionFirstCandidate {
 		}
 	}
 
-	if len(req.History) > 0 {
-		out = append(out, decisionFirstCandidate{
-			id: "goal_already_complete", label: "Goal appears complete. Select only with direct current evidence.",
-		})
-	}
 	return out
 }
 
