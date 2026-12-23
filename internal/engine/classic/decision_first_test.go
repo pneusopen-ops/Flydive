@@ -42,18 +42,23 @@ func (e *decisionFirstTestEngine) Decide(_ context.Context, _ *domain.Observatio
 	if risk == 0 {
 		risk = 0.10
 	}
+	positive := 0.95
 	answers := map[string]decision.Answer{
 		"next_action": {
 			Name: "next_action", Kind: decision.KindChoice, Choice: &choice,
 			Confidence: &confidence,
 			Probabilities: map[string]float64{choice: confidence, "need_more_evidence": 1 - confidence},
 		},
-		"action_risk_01": {
-			Name: "action_risk_01", Kind: decision.KindPredicate, Probability: &risk, Confidence: &confidence,
-		},
 	}
-	if len(qs) > 0 && qs[len(qs)-1].Name == "goal_done" {
-		answers["goal_done"] = decision.Answer{Name: "goal_done", Kind: decision.KindPredicate, Probability: &risk, Confidence: &confidence}
+	for _, q := range qs {
+		if q.Name == "next_action" {
+			continue
+		}
+		probability := positive
+		if strings.HasPrefix(q.Name, "action_risk_") {
+			probability = risk
+		}
+		answers[q.Name] = decision.Answer{Name: q.Name, Kind: q.Kind, Probability: &probability, Confidence: &confidence}
 	}
 	return answers, nil
 }
@@ -89,8 +94,8 @@ func TestDecisionFirstPlannerBatchesSelectionAndRisk(t *testing.T) {
 	if engine.calls != 1 || fallback.calls != 0 {
 		t.Fatalf("calls = Decision2:%d fallback:%d, want 1 and 0", engine.calls, fallback.calls)
 	}
-	if len(engine.questions) != 2 || engine.questions[0].Name != "next_action" || engine.questions[1].Name != "action_risk_01" {
-		t.Fatalf("Decision 2 questions were not batched: %+v", engine.questions)
+	if len(engine.questions) != 5 || engine.questions[0].Name != "next_action" || engine.questions[1].Name != "target_grounded_01" || engine.questions[2].Name != "goal_fit_01" || engine.questions[3].Name != "expected_progress_01" || engine.questions[4].Name != "action_risk_01" {
+		t.Fatalf("Five Decision 2 worker questions were not batched: %+v", engine.questions)
 	}
 	if got.Action == nil || got.Action.Kind != domain.ActionClick || got.TargetElementID != 1 {
 		t.Fatalf("unexpected selected action: %+v", got)
