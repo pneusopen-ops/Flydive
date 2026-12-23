@@ -212,6 +212,8 @@ func TestDecisionFirstURLRequiresPositiveOpenIntent(t *testing.T) {
 		"Do not open https://example.com",
 		"Avoid opening https://example.com",
 		"Please inspect https://example.com",
+		"Do not navigate to https://example.com",
+		"Don't want you to open https://example.com",
 	} {
 		got := decisionFirstCandidates(PlanRequest{Prompt: prompt})
 		for _, c := range got {
@@ -223,6 +225,40 @@ func TestDecisionFirstURLRequiresPositiveOpenIntent(t *testing.T) {
 	got := decisionFirstCandidates(PlanRequest{Prompt: "Open https://example.com"})
 	if len(got) != 1 || got[0].id != "open_requested_url" {
 		t.Fatalf("explicit URL open was not recognized: %+v", got)
+	}
+}
+
+func TestDecisionFirstCandidatesExcludeNegatedActions(t *testing.T) {
+	for _, prompt := range []string{
+		"don't click Save",
+		"do not select Save",
+		"never press Save",
+		"avoid clicking Save",
+	} {
+		req := PlanRequest{
+			Prompt: prompt,
+			AXElements: []grounding.Element{{
+				Role: "Button", Name: "Save", Bounds: domain.Rect{X: 1, Y: 1, Width: 50, Height: 20}, Enabled: true,
+			}},
+		}
+		for _, candidate := range decisionFirstCandidates(req) {
+			if strings.HasPrefix(candidate.id, "click_ax_") {
+				t.Fatalf("negated request %q produced a click candidate: %+v", prompt, candidate)
+			}
+		}
+	}
+}
+
+func TestDecisionFirstRequestedTextRejectsNegatedIntent(t *testing.T) {
+	for _, prompt := range []string{
+		"don't type \"private phrase\"",
+		"do not enter 'private phrase'",
+		"never search for \"private phrase\"",
+		"avoid writing \"private phrase\"",
+	} {
+		if got := decisionFirstRequestedText(prompt); got != "" {
+			t.Fatalf("negated text request %q yielded %q", prompt, got)
+		}
 	}
 }
 
