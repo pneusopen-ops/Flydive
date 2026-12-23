@@ -1220,12 +1220,12 @@ func (e *Engine) runInternal(
 			}
 
 			riskEval := decision.RiskEvaluation{EffectiveRisk: act.BaseRisk}
-			if plan.DecisionRiskChecked {
+			if plan.decisionRiskChecked {
 				// Decision 2 answered the selected candidate's risk question in the same bounded
 				// request as action selection. Preserve the deterministic action baseline and only
 				// allow the model result to escalate it.
-				if plan.DecisionRisk > riskEval.EffectiveRisk {
-					riskEval.EffectiveRisk = plan.DecisionRisk
+				if plan.decisionRisk > riskEval.EffectiveRisk {
+					riskEval.EffectiveRisk = plan.decisionRisk
 					riskEval.Escalated = true
 				}
 			} else {
