@@ -686,6 +686,7 @@ func runClassicTask(
 	}
 
 	var progressMu sync.Mutex
+	clockTracker := telemetry.NewSixClockTracker(512)
 	eng, err := classic.NewEngine(classic.Config{
 		SessionID:             lease.SessionID,
 		PrincipalID:           ticket.PrincipalID,
@@ -700,6 +701,7 @@ func runClassicTask(
 		Steps:                 &ipcStepPersistence{client: client, claimGen: claim.ClaimGen},
 		ExclusionHealthy:      obsAdapter.Healthy,
 		EpochCheck:            epochCheck,
+		Clocks:                clockTracker,
 		GroundingMode:         groundingMode,
 		VLMGrounder:           vlmGrounder,
 		AXSnapshotFn:          axSnapshotFn,
@@ -742,6 +744,7 @@ func runClassicTask(
 		return 1
 	}
 
+	runStarted := time.Now()
 	var res classic.RunResult
 	var runErr error
 	if strings.TrimSpace(resumeCheckpointFile) != "" {
@@ -759,6 +762,9 @@ func runClassicTask(
 	} else {
 		res, runErr = eng.Run(ctx, taskID, prompt, lease.Epoch)
 	}
+	clockTracker.Record(telemetry.ClockApp, time.Since(runStarted))
+	latencySummary := clockTracker.Summary()
+	logger.Info("classic stage latency summary", "latency_ms", latencySummary)
 
 	// Codex P1-4: On RunPausedApproval, keep the authenticated IPC connection + write lease + heartbeat
 	// ALIVE until the approval window finishes or times out so pending challenges are NOT deleted by EOF!
@@ -800,12 +806,14 @@ func runClassicTask(
 	costSnap := telemetry.DefaultSessionCostTracker().Snapshot()
 	stdoutPayload := struct {
 		classic.RunResult
+		LatencyMs        map[string]telemetry.ClockSummary `json:"latency_ms"`
 		CostNanoUSD      int64 `json:"cost_nano_usd"`
 		CostTokens       int64 `json:"cost_tokens"`
 		CostPricedReqs   int64 `json:"cost_priced_reqs"`
 		CostUnpricedReqs int64 `json:"cost_unpriced_reqs"`
 	}{
 		RunResult:        res,
+		LatencyMs:        latencySummary,
 		CostNanoUSD:      costSnap.TotalNanoUSD,
 		CostTokens:       costSnap.TotalTokens(),
 		CostPricedReqs:   costSnap.PricedRequests,
