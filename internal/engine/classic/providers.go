@@ -136,6 +136,11 @@ type PlanDecision struct {
 	Actions          []domain.Action // Optional 1..4 micro-batch actions (capped at MaxBatchActions).
 	ActionElementIDs []int           // Optional 1-based AX element_ids aligned with Actions.
 	ExtraContent     json.RawMessage // Preserved vendor-specific extension metadata (e.g. Google thought_signature).
+	// DecisionRiskChecked is set only by the local Decision 2 fast planner after the selected
+	// candidate's risk was answered in the same bounded request as action selection. Wire planners
+	// cannot set this field because it is not part of the provider JSON schema.
+	DecisionRiskChecked bool
+	DecisionRisk        domain.ActionRisk
 }
 
 // OpenAIToolCallFunctionWire models an OpenAI-compatible tool call function payload.
