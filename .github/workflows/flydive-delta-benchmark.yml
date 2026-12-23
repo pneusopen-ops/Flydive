@@ -1,0 +1,31 @@
+name: Flydive Delta Benchmark
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Retrieve verified baseline and existing development build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p inputs
+          curl --fail --location --silent --show-error 'https://github.com/web-casa/divemakeup/releases/download/v0.7.13/DiveMakeup-0.7.13-windows-amd64-portable.zip' -o inputs/base.zip
+          echo 'f6eee6dc823beb818876955c75da1c77380329d57a360ce3546d9312e1b77f86  inputs/base.zip' | sha256sum -c -
+          gh run download 51212648263 --repo pneusopen-ops/Flydive -n Flydive-Windows-x64-Portable -D inputs
+          (cd inputs && sha256sum -c FLYDIVE-SHA256.txt)
+      - name: Benchmark verified BSDiff patches
+        run: |
+          python3 -m venv "$RUNNER_TEMP/delta-env"
+          "$RUNNER_TEMP/delta-env/bin/pip" install bsdiff4==1.2.6
+          "$RUNNER_TEMP/delta-env/bin/python" scripts/flydive_delta_benchmark.py inputs/base.zip inputs/DiveMakeup-0.2.0-dev-windows-amd64-portable.zip delta
+          cat delta/report.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Flydive-Delta-Benchmark
+          path: delta/report.json
+          retention-days: 3
