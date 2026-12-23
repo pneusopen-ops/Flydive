@@ -487,7 +487,7 @@ type ExecTaskStatusPayload struct {
 
 // UserIntentRequest is accepted ONLY by cmd/dive-launcher's local control server from RoleUI.
 type UserIntentRequest struct {
-	Action              string   `json:"action"` // "status" | "enable_execution" | "disable_execution" | "emergency_stop" | "set_approval_tier" | "set_window_lock" | "open_os_execution_settings" | "local_llm_status" | "local_llm_download" | "local_llm_cancel" | "local_llm_start" | "local_llm_stop" | "local_stt_download" | "local_stt_cancel_download" | "local_stt_start" | "local_stt_stop" | "reveal_app_in_finder" | "run_exec_task" | "exec_task_status" | "cancel_exec_task"
+	Action              string   `json:"action"` // "status" | "enable_execution" | "disable_execution" | "emergency_stop" | "set_approval_tier" | "set_window_lock" | "open_os_execution_settings" | "local_llm_status" | "local_llm_download" | "local_llm_cancel" | "local_llm_start" | "local_llm_stop" | "local_stt_download" | "local_stt_cancel_download" | "local_stt_start" | "local_stt_stop" | "reveal_app_in_finder" | "run_exec_task" | "steer_exec_task" | "exec_task_status" | "cancel_exec_task"
 	ConsentAcknowledged bool     `json:"consent_acknowledged,omitempty"`
 	ApprovalTier        string   `json:"approval_tier,omitempty"`
 	WindowLockEnabled   bool     `json:"window_lock_enabled,omitempty"`

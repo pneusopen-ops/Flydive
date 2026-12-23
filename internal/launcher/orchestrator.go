@@ -328,15 +328,17 @@ type Orchestrator struct {
 }
 
 type activeExecJob struct {
-	jobID      string
-	ownerID    string
-	gen        uint64
-	mp         *managedProc
-	cancelCh   chan struct{}
-	cancelOnce sync.Once
-	cancelFlag atomic.Bool
-	done       chan struct{}
-	doneOnce   sync.Once
+	jobID       string
+	ownerID     string
+	gen         uint64
+	mp          *managedProc
+	cancelCh    chan struct{}
+	cancelOnce  sync.Once
+	cancelFlag  atomic.Bool
+	done        chan struct{}
+	doneOnce    sync.Once
+	steerCh     chan string
+	steerStop   chan struct{}
 }
 
 func (j *activeExecJob) markCancelled() {
@@ -345,7 +347,12 @@ func (j *activeExecJob) markCancelled() {
 }
 
 func (j *activeExecJob) markDone() {
-	j.doneOnce.Do(func() { close(j.done) })
+	j.doneOnce.Do(func() {
+		close(j.done)
+		if j.steerStop != nil {
+			close(j.steerStop)
+		}
+	})
 }
 
 type execTaskSnapshot struct {
@@ -1883,6 +1890,9 @@ func (o *Orchestrator) handleControlIPC(ctx context.Context, vp ipc.VerifiedPrin
 		case "run_exec_task":
 			return o.handleRunExecTask(vp, req)
 
+		case "steer_exec_task":
+			return o.handleSteerExecTask(vp, req)
+
 		case "exec_task_status":
 			return o.handleExecTaskStatus(vp, req)
 
@@ -2050,6 +2060,7 @@ func (o *Orchestrator) currentMode() string {
 const (
 	maxExecTaskPromptBytes        = 64 * 1024
 	maxRuntimeStdinBootstrapBytes = 128 * 1024
+	maxRuntimeStdinControlBytes   = 512 * 1024
 	maxExecTaskStepsLimit         = 25
 	defaultExecTaskSteps          = 8
 	maxRuntimeStdoutBytes         = 256 * 1024
@@ -2134,8 +2145,10 @@ func (o *Orchestrator) handleRunExecTask(vp ipc.VerifiedPrincipal, req ipc.UserI
 		jobID:    jobID,
 		ownerID:  vp.PrincipalID,
 		gen:      o.transitionGen,
-		cancelCh: make(chan struct{}),
-		done:     make(chan struct{}),
+		cancelCh:  make(chan struct{}),
+		done:      make(chan struct{}),
+		steerCh:   make(chan string, 1),
+		steerStop: make(chan struct{}),
 	}
 	uiPID := o.uiPID
 	appPID := o.approvalProc.pid()
@@ -2160,6 +2173,66 @@ func (o *Orchestrator) handleRunExecTask(vp ipc.VerifiedPrincipal, req ipc.UserI
 		ApprovalPID: appPID,
 		BrokerReady: true,
 		ExecTask:    snap,
+	}, nil
+}
+
+func (o *Orchestrator) handleSteerExecTask(vp ipc.VerifiedPrincipal, req ipc.UserIntentRequest) (ipc.UserIntentResponse, error) {
+	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" {
+		return ipc.UserIntentResponse{}, errors.New("launcher: live execution goal is required")
+	}
+	if len(prompt) > maxExecTaskPromptBytes {
+		return ipc.UserIntentResponse{}, fmt.Errorf("launcher: live execution goal exceeds %d bytes", maxExecTaskPromptBytes)
+	}
+
+	o.mu.Lock()
+	mode := o.mode
+	appPID := o.approvalProc.pid()
+	ready := o.brokerClient != nil && mode == "controlled_exec"
+	active := o.activeExecJob
+	if active == nil {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: no active execution task accepts a live goal update")
+	}
+	if active.ownerID != vp.PrincipalID {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, ipc.ErrForbiddenRole
+	}
+	if reqJobID := strings.TrimSpace(req.JobID); reqJobID != "" && reqJobID != active.jobID {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: execution task job ID mismatch")
+	}
+	if mode != "controlled_exec" || o.lastExecTask.jobID != active.jobID ||
+		o.lastExecTask.state != "running" || active.cancelFlag.Load() {
+		o.mu.Unlock()
+		return ipc.UserIntentResponse{}, errors.New("launcher: active task is not accepting a live goal update")
+	}
+
+	select {
+	case active.steerCh <- prompt:
+	default:
+		select {
+		case <-active.steerCh:
+		default:
+		}
+		select {
+		case active.steerCh <- prompt:
+		default:
+			o.mu.Unlock()
+			return ipc.UserIntentResponse{}, errors.New("launcher: could not queue the latest live goal update")
+		}
+	}
+	o.lastExecTask.detail = "Live goal update queued"
+	o.lastExecTask.updatedAtUnixMs = time.Now().UTC().UnixMilli()
+	snap := o.lastExecTask.toPayload()
+	o.mu.Unlock()
+
+	return ipc.UserIntentResponse{
+		Mode:        mode,
+		ApprovalPID: appPID,
+		BrokerReady: ready,
+		ExecTask:    snap,
+		Detail:      "Live goal update queued",
 	}, nil
 }
 
@@ -2273,6 +2346,38 @@ func (o *Orchestrator) handleCancelExecTask(vp ipc.VerifiedPrincipal, req ipc.Us
 	}, nil
 }
 
+func (o *Orchestrator) forwardExecTaskSteering(job *activeExecJob, stdin io.Writer) {
+	for {
+		select {
+		case <-job.steerStop:
+			return
+		case prompt := <-job.steerCh:
+			payload := struct {
+				Action string `json:"action"`
+				Prompt string `json:"prompt"`
+			}{Action: "steer", Prompt: prompt}
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				o.logger.Warn("launcher: encode live goal update failed", "job_id", job.jobID, "err", err)
+				continue
+			}
+			raw = append(raw, '\n')
+			if len(raw) > maxRuntimeStdinControlBytes {
+				clear(raw)
+				o.logger.Warn("launcher: live goal update exceeded runtime control limit", "job_id", job.jobID)
+				continue
+			}
+			written, err := stdin.Write(raw)
+			clear(raw)
+			if err != nil || written != len(raw) {
+				o.logger.Warn("launcher: forward live goal update failed", "job_id", job.jobID, "err", errors.Join(err, io.ErrShortWrite))
+				return
+			}
+			o.logger.Info("launcher: forwarded live goal update", "job_id", job.jobID, "prompt_bytes", len(prompt))
+		}
+	}
+}
+
 func (o *Orchestrator) runExecTaskAsync(
 	job *activeExecJob,
 	taskID, prompt, shareMode string,
@@ -2372,6 +2477,7 @@ func (o *Orchestrator) runExecTaskAsync(
 		finishJob("failed", "Failed to create runtime stdin pipe", err.Error())
 		return
 	}
+	defer func() { _ = stdinPipe.Close() }()
 	stdoutPR, stdoutPW, err := os.Pipe()
 	if err != nil {
 		_ = stdinPipe.Close()
@@ -2469,21 +2575,18 @@ func (o *Orchestrator) runExecTaskAsync(
 	rawBoot = append(rawBoot, '\n')
 	if len(rawBoot) > maxRuntimeStdinBootstrapBytes {
 		clear(rawBoot)
-		_ = stdinPipe.Close()
 		mp.stopBounded(2 * time.Second)
 		finishJob("failed", "Runtime bootstrap payload exceeds size limit", "")
 		return
 	}
-	_, wErr := stdinPipe.Write(rawBoot)
+	written, wErr := stdinPipe.Write(rawBoot)
 	clear(rawBoot)
-	cErr := stdinPipe.Close()
-	// os/exec's Wait() closes StdinPipe automatically if a fast child exits right after
-	// reading the bootstrap payload; ignore os.ErrClosed when Write succeeded.
-	if wErr != nil || (cErr != nil && !errors.Is(cErr, os.ErrClosed)) {
+	if wErr != nil || written != len(rawBoot) {
 		mp.stopBounded(2 * time.Second)
-		finishJob("failed", "Failed to send runtime bootstrap", errors.Join(wErr, cErr).Error())
+		finishJob("failed", "Failed to send runtime bootstrap", errors.Join(wErr, io.ErrShortWrite).Error())
 		return
 	}
+	go o.forwardExecTaskSteering(job, stdinPipe)
 
 	// Drain stderr (DIVE_PROGRESS: JSON lines) and bounded stdout (RunResult JSON) concurrently.
 	// Using os.Pipe() with parent write ends closed prevents cmd.Wait() from truncating output.

@@ -489,6 +489,26 @@ func (lc *LauncherClient) RunExecTask(ctx context.Context, prompt, shareMode str
 	return ExecTaskStatus{State: "running"}, nil
 }
 
+// SteerExecTask updates the goal of the caller's active controlled-execution task without starting a second runtime.
+func (lc *LauncherClient) SteerExecTask(ctx context.Context, jobID, prompt string) (ExecTaskStatus, error) {
+	trimmedPrompt := strings.TrimSpace(prompt)
+	if trimmedPrompt == "" {
+		return ExecTaskStatus{}, errors.New("uiclient: live execution goal must not be empty")
+	}
+	st, err := lc.sendIntent(ctx, ipc.UserIntentRequest{
+		Action: "steer_exec_task",
+		JobID:  strings.TrimSpace(jobID),
+		Prompt: trimmedPrompt,
+	})
+	if err != nil {
+		return ExecTaskStatus{}, err
+	}
+	if st.ExecTask != nil {
+		return *st.ExecTask, nil
+	}
+	return ExecTaskStatus{JobID: strings.TrimSpace(jobID), State: "running"}, nil
+}
+
 // ExecTaskStatus polls dive-launcher for sanitized progress of a controlled-execution task job.
 func (lc *LauncherClient) ExecTaskStatus(ctx context.Context, jobID string) (ExecTaskStatus, error) {
 	st, err := lc.sendIntent(ctx, ipc.UserIntentRequest{

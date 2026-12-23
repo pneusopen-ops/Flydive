@@ -219,26 +219,54 @@ func TestV077_RealtimeVoiceExecCanceledByModeSwitchEmergencyStopAndStaleEpoch(t 
 		}
 	})
 
-	t.Run("readonly_and_busy_ignored", func(t *testing.T) {
+	t.Run("readonly_ignored_and_active_task_steered", func(t *testing.T) {
 		app, _, stub := newV077RealtimeVoiceTestApp(t)
 		// Read-only mode must ignore voice transcripts.
 		app.handleUserTranscript(1, "turn-1", "open settings")
 		time.Sleep(120 * time.Millisecond)
-		// Busy controlled task must ignore voice transcripts.
+		// A final voice goal during controlled execution updates the existing job.
 		app.setExecMode(true, "")
 		app.execTaskMu.Lock()
-		app.execTaskSubmitting = true
+		app.execTaskJobID = "job-live"
 		app.execTaskMu.Unlock()
 		app.handleUserTranscript(2, "turn-2", "click ok")
 		time.Sleep(120 * time.Millisecond)
-		app.execTaskMu.Lock()
-		app.execTaskSubmitting = false
-		app.execTaskMu.Unlock()
 		stub.mu.Lock()
-		n := len(stub.runPrompts)
-		stub.mu.Unlock()
-		if n != 0 {
-			t.Fatalf("expected 0 tasks when read-only or busy, got %d", n)
+		defer stub.mu.Unlock()
+		if len(stub.runPrompts) != 0 {
+			t.Fatalf("voice goal update started a second task: %v", stub.runPrompts)
+		}
+		if len(stub.steerJobs) != 1 || stub.steerJobs[0] != "job-live" {
+			t.Fatalf("voice goal was not routed to active job: %v", stub.steerJobs)
 		}
 	})
+}
+
+
+func TestV077_ActiveControlledTaskPromptSteersInsteadOfStartingAnotherTask(t *testing.T) {
+	app, _, stub := newV077RealtimeVoiceTestApp(t)
+	app.setExecMode(true, "")
+	app.execTaskMu.Lock()
+	app.execTaskJobID = "job-live"
+	app.execTaskCancel = func() {}
+	app.execTaskMu.Unlock()
+
+	taskID, err := app.submitControlledExecTaskWithOrigin(context.Background(), "change the goal to open settings", nil, "")
+	if err != nil {
+		t.Fatalf("live goal update failed: %v", err)
+	}
+	if taskID != "t-rt-1" && taskID != "job-live" {
+		t.Fatalf("unexpected task id for live update: %q", taskID)
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	if len(stub.runPrompts) != 0 {
+		t.Fatalf("live goal update started a second execution task: %v", stub.runPrompts)
+	}
+	if len(stub.steerJobs) != 1 || stub.steerJobs[0] != "job-live" {
+		t.Fatalf("steer job routing = %v, want job-live", stub.steerJobs)
+	}
+	if len(stub.steerPrompts) != 1 || stub.steerPrompts[0] != "change the goal to open settings" {
+		t.Fatalf("steer prompt routing = %v", stub.steerPrompts)
+	}
 }
