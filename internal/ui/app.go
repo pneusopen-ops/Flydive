@@ -5252,7 +5252,7 @@ func (a *DesktopApp) submitControlledExecTaskWithOrigin(ctx context.Context, tex
 		prevSummaries := slices.Clone(a.execTaskStepSummaries)
 		a.execTaskMu.Unlock()
 		a.execTaskLifeMu.Unlock()
-		if jobID == "" || strings.TrimSpace(quickInputDraft) == "" {
+		if jobID == "" {
 			return "", errExecTaskBusy
 		}
 		steerer, ok := client.(interface {

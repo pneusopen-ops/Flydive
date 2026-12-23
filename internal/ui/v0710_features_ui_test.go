@@ -890,6 +890,12 @@ func TestV0710_PausedClarifyNoHonestFailureAndCancelResolves(t *testing.T) {
 	}
 
 	// Mid-flight voice revision steers the active job and preserves verified step summaries.
+	app.execTaskMu.Lock()
+	app.execTaskGen = 11
+	app.execTaskJobID = "job-orig"
+	app.execTaskLastPrompt = "Open Settings"
+	app.execTaskStepSummaries = []string{"Clicked gear icon"}
+	app.execTaskMu.Unlock()
 	app.handleUserTranscript(1, "turn-rev", "wait, click Display instead")
 	deadline = time.Now().Add(2 * time.Second)
 	var gotMerged string

@@ -711,7 +711,7 @@ func TestV075VendorFallbackResolutionAndImageConsent(t *testing.T) {
 
 func TestV075StdinBootstrapExcludePIDsProgressAndWaitApproval(t *testing.T) {
 	// 1. readStdinBootstrap strict validation.
-	boot, _, err := readStdinBootstrap(strings.NewReader(`{"ticket_path":"/tmp/rt.ticket","prompt":"Open Notes"}`))
+	boot, err := readStdinBootstrap(strings.NewReader(`{"ticket_path":"/tmp/rt.ticket","prompt":"Open Notes"}`))
 	if err != nil || boot.TicketPath != "/tmp/rt.ticket" || boot.Prompt != "Open Notes" {
 		t.Fatalf("readStdinBootstrap valid failed: %+v err=%v", boot, err)
 	}
@@ -721,7 +721,7 @@ func TestV075StdinBootstrapExcludePIDsProgressAndWaitApproval(t *testing.T) {
 		`{"ticket_path":"/tmp/rt.ticket","prompt":"x","extra":1}`,
 		`{"ticket_path":"/tmp/rt.ticket","prompt":"` + strings.Repeat("a", maxStdinBootstrapBytes) + `"}`,
 	} {
-		if _, _, err := readStdinBootstrap(strings.NewReader(bad)); err == nil {
+		if _, err := readStdinBootstrap(strings.NewReader(bad)); err == nil {
 			t.Fatalf("expected invalid stdin bootstrap rejected: %q", bad[:min(len(bad), 40)])
 		}
 	}
