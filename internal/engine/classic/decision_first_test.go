@@ -123,6 +123,42 @@ func TestDecisionFirstPlannerFallsBackOnceWhenUncertain(t *testing.T) {
 	}
 }
 
+func TestDecisionFirstPlannerEscalatesHighRiskCandidate(t *testing.T) {
+	engine := &decisionFirstTestEngine{risk: 0.85}
+	planner := NewDecisionFirstPlanner(engine, &decisionFirstTestPlanner{})
+	req := PlanRequest{
+		Prompt: "click Save",
+		AXElements: []grounding.Element{{
+			Role: "Button", Name: "Save", Bounds: domain.Rect{X: 1, Y: 1, Width: 50, Height: 20}, Enabled: true,
+		}},
+	}
+	got, err := planner.Plan(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	if got.Action == nil || got.Action.BaseRisk != domain.RiskL3HighRisk || !got.DecisionRiskChecked {
+		t.Fatalf("high-risk result was not escalated: %+v", got)
+	}
+}
+
+func TestDecisionFirstPlannerFallsBackOnAmbiguousRisk(t *testing.T) {
+	engine := &decisionFirstTestEngine{risk: 0.50}
+	fallback := &decisionFirstTestPlanner{}
+	planner := NewDecisionFirstPlanner(engine, fallback)
+	req := PlanRequest{
+		Prompt: "click Save",
+		AXElements: []grounding.Element{{
+			Role: "Button", Name: "Save", Bounds: domain.Rect{X: 1, Y: 1, Width: 50, Height: 20}, Enabled: true,
+		}},
+	}
+	if _, err := planner.Plan(context.Background(), req); err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	if engine.calls != 1 || fallback.calls != 1 {
+		t.Fatalf("calls = Decision2:%d fallback:%d, want one each", engine.calls, fallback.calls)
+	}
+}
+
 func TestDecisionFirstPlannerFallsBackOnDecisionError(t *testing.T) {
 	engine := &decisionFirstTestEngine{err: errors.New("temporary decision failure")}
 	fallback := &decisionFirstTestPlanner{}
