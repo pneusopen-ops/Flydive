@@ -889,35 +889,34 @@ func TestV0710_PausedClarifyNoHonestFailureAndCancelResolves(t *testing.T) {
 		t.Fatalf("expected clarifying question notice instead of honest failure, got %v", gotNotices)
 	}
 
-	// Mid-flight voice revision cancels active job and submits merged goal preserving step summaries.
-	var submittedPrompt string
-	var subMu sync.Mutex
-	stub.runHook = func(_ context.Context, prompt, _ string, _ []string, _ int) (uiclient.ExecTaskStatus, error) {
-		subMu.Lock()
-		submittedPrompt = prompt
-		subMu.Unlock()
-		return uiclient.ExecTaskStatus{TaskID: "t-rev", JobID: "job-rev", State: "running", StepCount: 1, MaxSteps: 12}, nil
-	}
-	app.execTaskMu.Lock()
-	app.execTaskGen = 11
-	app.execTaskJobID = "job-orig"
-	app.execTaskLastPrompt = "Open Settings"
-	app.execTaskStepSummaries = []string{"Clicked gear icon"}
-	app.execTaskMu.Unlock()
+	// Mid-flight voice revision steers the active job and preserves verified step summaries.
 	app.handleUserTranscript(1, "turn-rev", "wait, click Display instead")
 	deadline = time.Now().Add(2 * time.Second)
+	var gotMerged string
+	var gotJob string
+	var runCount int
 	for time.Now().Before(deadline) {
-		subMu.Lock()
-		sp := submittedPrompt
-		subMu.Unlock()
-		if sp != "" {
+		stub.mu.Lock()
+		if len(stub.steerPrompts) > 0 {
+			gotMerged = stub.steerPrompts[0]
+			gotJob = stub.steerJobs[0]
+		}
+		runCount = len(stub.runPrompts)
+		stub.mu.Unlock()
+		if gotMerged != "" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	subMu.Lock()
-	gotMerged := submittedPrompt
-	subMu.Unlock()
+	if gotMerged == "" {
+		t.Fatal("timed out waiting for active voice goal to be steered")
+	}
+	if gotJob != "job-orig" {
+		t.Fatalf("voice revision steered job %q, want job-orig", gotJob)
+	}
+	if runCount != 0 {
+		t.Fatalf("voice revision started a replacement task: %d", runCount)
+	}
 	if !strings.Contains(gotMerged, "Open Settings") || !strings.Contains(gotMerged, "Display") || !strings.Contains(gotMerged, "Clicked gear icon") {
 		t.Fatalf("expected merged revised goal preserving original goal & step summary, got %q", gotMerged)
 	}
