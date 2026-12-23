@@ -46,7 +46,7 @@ func (e *decisionFirstTestEngine) Decide(_ context.Context, _ *domain.Observatio
 	answers := map[string]decision.Answer{
 		"next_action": {
 			Name: "next_action", Kind: decision.KindChoice, Choice: &choice,
-			Confidence: &confidence,
+			Confidence:    &confidence,
 			Probabilities: map[string]float64{choice: confidence, "need_more_evidence": 1 - confidence},
 		},
 	}
