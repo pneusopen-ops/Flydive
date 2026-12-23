@@ -30,8 +30,8 @@ const (
 	defaultUnchangedScreenLimit   = 2
 	maxAllowedUnchangedLimit      = 5
 	unchangedBucketDeltaThreshold = 8
-	defaultInterStepSettleDelay   = 80 * time.Millisecond
-	defaultPostScrollSettleDelay  = 170 * time.Millisecond
+	defaultInterStepSettleDelay   = 30 * time.Millisecond
+	defaultPostScrollSettleDelay  = 100 * time.Millisecond
 	postScrollMotionGuardWindow   = 1500 * time.Millisecond
 	postScrollMotionGuardTimeout  = 120 * time.Millisecond
 	postScrollMotionGuardInterval = 25 * time.Millisecond
@@ -205,8 +205,8 @@ type Config struct {
 	AXSnapshotFn           func(ctx context.Context, pid int) (elements []grounding.Element, truncated bool) // Preferred over AXElementsFn so Truncated propagates fail-closed (Pi Shard 2 P1-1).
 	MaxImagesPerTask       int                                                                               // Optional per-task ceiling on screenshots passed to Planner (0 = unrestricted/planner-controlled).
 	MaxImageBytesPerTask   int64                                                                             // Optional per-task byte ceiling on screenshots passed to Planner (0 = unrestricted/planner-controlled).
-	InterStepSettleDelay   time.Duration                                                                     // Default 80ms between micro-batch sub-actions after click/hotkey/focus_window/open_app/open_url; negative disables delay.
-	PostScrollSettleDelay  time.Duration                                                                     // Default 170ms after ActionScroll before next capture; negative disables delay.
+	InterStepSettleDelay   time.Duration                                                                     // Default 30ms between micro-batch sub-actions after click/hotkey/focus_window/open_app/open_url; negative disables delay.
+	PostScrollSettleDelay  time.Duration                                                                     // Default 100ms after ActionScroll before next capture; negative disables delay.
 	AllowSensitiveTargets  bool                                                                              // Allows observing/driving sensitive/secure-input targets in unattended full_auto VM mode (lockscreens remain blocked).
 	WaitApproval           func(ctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error)
 	OnProgress             func(stage string, step int, detail string)

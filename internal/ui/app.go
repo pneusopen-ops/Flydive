@@ -5662,9 +5662,10 @@ const (
 	execVisualPollInterval          = 28 * time.Millisecond
 	cursorCompanionActiveInterval   = 16 * time.Millisecond
 	cursorCompanionIdleInterval     = 45 * time.Millisecond
+	cursorCompanionTrailDuration    = 45 * time.Millisecond
 	fastActionSynthExecutingHold    = 200 * time.Millisecond
-	pointerActionTargetHold         = 400 * time.Millisecond
-	fastActionTargetHold            = 440 * time.Millisecond
+	pointerActionTargetHold         = 200 * time.Millisecond
+	fastActionTargetHold            = 220 * time.Millisecond
 	cursorCompanionActionSameDistPx = 8.0
 )
 
@@ -6038,8 +6039,8 @@ func (a *DesktopApp) stepCursorCompanionOnce(now time.Time) (keepRunning bool, n
 			a.execCompanionLastMove = now
 		}
 	}
-	// Prune trail older than 175ms.
-	cutoff := now.Add(-defaultFluidTrailDuration)
+	// Keep only a short motion hint so the companion does not visibly chase the user's pointer.
+	cutoff := now.Add(-cursorCompanionTrailDuration)
 	keep := 0
 	for keep < len(a.execCompanionTrail) && a.execCompanionTrail[keep].at.Before(cutoff) {
 		keep++
@@ -7346,16 +7347,9 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 		}
 	}
 
+	// Show the proposed action target directly. Starting this marker from the user's live
+	// cursor made it look like the AI cursor was lagging behind or following the user.
 	var glideOrigin *domain.Point
-	if bound && !cursorFollow && hasLivePt && isPointerActionKind(av.ActionKind) && av.ActionKind != "drag" && av.Phase != "takeover" && av.Phase != "denied" {
-		if liveDisp, liveGeom, liveMeta, liveBound := a.resolveLogicalDisplayForPoint(livePt); liveBound && liveDisp == targetDispID {
-			curOv := projectLogicalPointToOverlay(livePt, liveGeom, liveMeta)
-			if curOv.Valid() && targetPt.Valid() && math.Hypot(targetPt.X-curOv.X, targetPt.Y-curOv.Y) >= fluidGlideMinDistDIP {
-				originCopy := curOv
-				glideOrigin = &originCopy
-			}
-		}
-	}
 
 	lang := a.currentLangSnapshot()
 	fb := &ActionFeedbackVisual{

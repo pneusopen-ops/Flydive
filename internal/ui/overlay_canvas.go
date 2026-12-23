@@ -84,7 +84,7 @@ type ActionFeedbackVisual struct {
 	MorphFactor   float64        // [0..1] speed-driven comet fusion factor (0 = crisp dart/ring, 1 = sleek comet)
 	SpinAngleDeg  float64        // Continuous rotation angle in degrees for "thinking" 270° scan ring
 	CursorFollow  bool           // True when actively following the live mouse cursor (Option 1A companion)
-	Trail         []domain.Point // Recent sampled overlay DIP positions (oldest -> newest) for 175ms Catmull-Rom comet ribbon
+	Trail         []domain.Point // Recent sampled overlay DIP positions (oldest -> newest) for the cursor motion ribbon
 	SpeedPxSec    float64        // Instantaneous logical cursor speed (px/s) driving comet ribbon fusion
 }
 
