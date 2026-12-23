@@ -188,8 +188,9 @@ func (p *DecisionFirstPlanner) Plan(ctx context.Context, req PlanRequest) (PlanD
 		if actions[i].Kind != domain.ActionOpenURL && actions[i].Kind != domain.ActionOpenApp {
 			actions[i].TargetWindowID = req.Observation.ActiveWindow.WindowID
 		}
-		if actions[i].BaseRisk < domain.RiskL1LowImpact {
-			actions[i].BaseRisk = domain.RiskL1LowImpact
+		baseline := decisionFirstBaselineRisk(req.Prompt, chosen.label, actions[i].Kind)
+		if actions[i].BaseRisk < baseline {
+			actions[i].BaseRisk = baseline
 		}
 		if *risk.Probability >= decisionFirstRiskThreshold {
 			actions[i].BaseRisk = domain.RiskL3HighRisk
@@ -207,6 +208,24 @@ func (p *DecisionFirstPlanner) Plan(ctx context.Context, req PlanRequest) (PlanD
 		decisionRiskChecked: true,
 		decisionRisk:        actions[0].BaseRisk,
 	}, nil
+}
+
+func decisionFirstBaselineRisk(prompt, candidate string, kind domain.ActionKind) domain.ActionRisk {
+	text := strings.ToLower(prompt + " " + candidate)
+	for _, marker := range []string{
+		"delete", "remove", "erase", "format", "reset", "purchase", "checkout", "payment",
+		"transfer", "send", "submit", "publish", "post", "share", "password", "credential",
+		"passkey", "api key", "secret", "bank", "terminal", "powershell", "command prompt",
+		"regedit", "shutdown", "uninstall",
+	} {
+		if strings.Contains(text, marker) {
+			return domain.RiskL3HighRisk
+		}
+	}
+	if kind == domain.ActionText {
+		return domain.RiskL2Interactive
+	}
+	return domain.RiskL1LowImpact
 }
 
 func decisionFirstPredicateTrue(answer decision.Answer, exists bool, probabilityThreshold, confidenceThreshold float64) bool {
