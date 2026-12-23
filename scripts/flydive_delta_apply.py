@@ -1,37 +1,11 @@
-"""Reconstruct a complete verified development app folder from BSDIFF40 patches."""
-import argparse,bz2,hashlib,json,pathlib,tempfile,zipfile,shutil,stat
+"""Reconstruct a complete verified development app folder from bsdiff4 patches."""
+import argparse,hashlib,json,pathlib,tempfile,zipfile,shutil,stat
+import bsdiff4
 BASE='f6eee6dc823beb818876955c75da1c77380329d57a360ce3546d9312e1b77f86'
-LIMIT=128*1024*1024
 BASE_TOTAL_LIMIT=512*1024*1024
 BUNDLE_LIMIT=2*1024*1024
 BUNDLE_EXPANDED_LIMIT=4*1024*1024
-
 def sha(b): return hashlib.sha256(b).hexdigest()
-def num(b):
-    if len(b)!=8: raise ValueError('truncated integer')
-    n=int.from_bytes(b,'little')
-    return -(n&((1<<63)-1)) if n>>63 else n
-def unpack(b,limit):
-    d=bz2.BZ2Decompressor(); r=d.decompress(b,max_length=limit+1)
-    if len(r)>limit or not d.eof or d.unused_data: raise ValueError('invalid compressed block')
-    return r
-def patch(old,p,size):
-    if p[:8]!=b'BSDIFF40' or len(p)<32: raise ValueError('invalid header')
-    c,d,n=[num(p[i:i+8]) for i in (8,16,24)]
-    if min(c,d,n)<0 or n!=size or n>LIMIT or 32+c+d>len(p): raise ValueError('invalid lengths')
-    ctrl=unpack(p[32:32+c],LIMIT); diff=unpack(p[32+c:32+c+d],n); extra=unpack(p[32+c+d:],n)
-    out=bytearray(); pos=ci=di=ei=0
-    while len(out)<n:
-        if ci+24>len(ctrl): raise ValueError('truncated controls')
-        x,y,z=[num(ctrl[ci+i:ci+i+8]) for i in (0,8,16)]; ci+=24
-        if x<0 or y<0 or x+y==0 or len(out)+x+y>n or di+x>len(diff) or ei+y>len(extra): raise ValueError('invalid control')
-        block=bytearray(diff[di:di+x])
-        for i in range(x):
-            oldpos=pos+i
-            if 0<=oldpos<len(old): block[i]=(block[i]+old[oldpos])&255
-        out.extend(block); out.extend(extra[ei:ei+y]); pos+=x+z; di+=x; ei+=y
-    if ci!=len(ctrl) or di!=len(diff) or ei!=len(extra): raise ValueError('unused patch data')
-    return bytes(out)
 def safe(name):
     p=pathlib.PurePosixPath(name)
     if not p.parts or p.is_absolute() or any(x in ('.','..') or ':' in x or '\\\\' in x or x.rstrip(' .')!=x or pathlib.PureWindowsPath(x).is_reserved() for x in p.parts): raise ValueError('unsafe path: '+name)
@@ -78,7 +52,8 @@ def main():
                 if not pn or pn not in bundle: raise ValueError('missing patch '+name)
                 listed.add(pn); p=bundle[pn]
                 if sha(p)!=r['patch_sha256']: raise ValueError('patch hash '+name)
-                after=patch(before,p,r['target_bytes'])
+                after=bsdiff4.patch(before,p)
+                if len(after)!=r['target_bytes']: raise ValueError('target size '+name)
             elif mode in ('new','removed'): raise ValueError('new/removal entries need migration support')
             else: raise ValueError('unsupported mode '+mode)
             if after is None or sha(after)!=r['new_sha256']: raise ValueError('target hash '+name)
