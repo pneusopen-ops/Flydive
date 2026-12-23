@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/web-casa/divemakeup/internal/decision"
@@ -59,6 +60,9 @@ type decisionFirstCandidate struct {
 }
 
 func (p *DecisionFirstPlanner) Plan(ctx context.Context, req PlanRequest) (PlanDecision, error) {
+	if p == nil {
+		return PlanDecision{}, errors.New("classic: nil Decision 2 planner")
+	}
 	fallback := func() (PlanDecision, error) {
 		if p.fallback == nil {
 			return PlanDecision{}, errors.New("classic: Decision 2 fast path has no safe candidate or fallback planner")
@@ -259,16 +263,26 @@ func decisionFirstCandidates(req PlanRequest) []decisionFirstCandidate {
 		}
 	}
 
+	type rankedAXCandidate struct {
+		index int
+		score int
+	}
+	ranked := make([]rankedAXCandidate, 0, len(req.AXElements))
 	for i, el := range req.AXElements {
-		if len(out) >= decisionFirstMaxCandidates {
-			break
-		}
 		if !el.Enabled || el.Sensitive || !el.Bounds.Valid() || strings.TrimSpace(el.Name) == "" || !decisionFirstClickableRole(el.Role) {
 			continue
 		}
-		if decisionFirstTokenOverlap(prompt, el.Name) == 0 {
-			continue
+		if score := decisionFirstTokenOverlap(prompt, el.Name); score > 0 {
+			ranked = append(ranked, rankedAXCandidate{index: i, score: score})
 		}
+	}
+	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
+	for _, item := range ranked {
+		if len(out) >= decisionFirstMaxCandidates {
+			break
+		}
+		i := item.index
+		el := req.AXElements[i]
 		name := sanitizePlannerText(el.Name)
 		if name == "" {
 			continue
@@ -399,6 +413,7 @@ func decisionFirstRequestedText(prompt string) string {
 
 func decisionFirstSafeGoal(prompt string) string {
 	redacted := decisionFirstQuotedText.ReplaceAllString(prompt, "[user-provided text]")
+	redacted = decisionFirstURLPattern.ReplaceAllString(redacted, "[user-requested URL]")
 	lower := strings.ToLower(redacted)
 	if strings.Contains(lower, "password") || strings.Contains(lower, "passcode") || strings.Contains(lower, "credit card") || strings.Contains(lower, "api key") || strings.Contains(lower, "secret") {
 		return "[sensitive goal details redacted]"
