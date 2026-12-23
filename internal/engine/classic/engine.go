@@ -1219,19 +1219,30 @@ func (e *Engine) runInternal(
 				}
 			}
 
-			riskEval := decision.EvaluateRiskFailClosed(
-				ctx,
-				e.cfg.Decider,
-				&stepBefore,
-				act.BaseRisk,
-				decision.Question{
-					Name:         "risk",
-					Kind:         decision.KindPredicate,
-					Instructions: "Does this planned desktop action involve sensitive credentials, payment, deletion, or unexpected UI state?",
-				},
-				0.70,
-				0.60,
-			)
+			riskEval := decision.RiskEvaluation{EffectiveRisk: act.BaseRisk}
+			if plan.DecisionRiskChecked {
+				// Decision 2 answered the selected candidate's risk question in the same bounded
+				// request as action selection. Preserve the deterministic action baseline and only
+				// allow the model result to escalate it.
+				if plan.DecisionRisk > riskEval.EffectiveRisk {
+					riskEval.EffectiveRisk = plan.DecisionRisk
+					riskEval.Escalated = true
+				}
+			} else {
+				riskEval = decision.EvaluateRiskFailClosed(
+					ctx,
+					e.cfg.Decider,
+					&stepBefore,
+					act.BaseRisk,
+					decision.Question{
+						Name:         "risk",
+						Kind:         decision.KindPredicate,
+						Instructions: "Does this planned desktop action involve sensitive credentials, payment, deletion, or unexpected UI state?",
+					},
+					0.70,
+					0.60,
+				)
+			}
 			if riskEval.EffectiveRisk > act.BaseRisk {
 				act.BaseRisk = riskEval.EffectiveRisk
 			}
