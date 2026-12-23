@@ -204,8 +204,8 @@ func (p *DecisionFirstPlanner) Plan(ctx context.Context, req PlanRequest) (PlanD
 		Actions:                   actions,
 		TargetElementID:           elementIDs[0],
 		ActionElementIDs:          elementIDs,
-		DecisionRiskChecked:       true,
-		DecisionRisk:              actions[0].BaseRisk,
+		decisionRiskChecked:       true,
+		decisionRisk:              actions[0].BaseRisk,
 	}, nil
 }
 
