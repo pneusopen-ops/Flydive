@@ -242,7 +242,6 @@ func TestV077_RealtimeVoiceExecCanceledByModeSwitchEmergencyStopAndStaleEpoch(t 
 	})
 }
 
-
 func TestV077_ActiveControlledTaskPromptSteersInsteadOfStartingAnotherTask(t *testing.T) {
 	app, _, stub := newV077RealtimeVoiceTestApp(t)
 	app.setExecMode(true, "")
