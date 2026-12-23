@@ -287,12 +287,14 @@ func decisionFirstCandidates(req PlanRequest) []decisionFirstCandidate {
 		score int
 	}
 	ranked := make([]rankedAXCandidate, 0, len(req.AXElements))
-	for i, el := range req.AXElements {
-		if !el.Enabled || el.Sensitive || !el.Bounds.Valid() || strings.TrimSpace(el.Name) == "" || !decisionFirstClickableRole(el.Role) {
-			continue
-		}
-		if score := decisionFirstTokenOverlap(prompt, el.Name); score > 0 {
-			ranked = append(ranked, rankedAXCandidate{index: i, score: score})
+	if !decisionFirstHasNegatedClickIntent(prompt) {
+		for i, el := range req.AXElements {
+			if !el.Enabled || el.Sensitive || !el.Bounds.Valid() || strings.TrimSpace(el.Name) == "" || !decisionFirstClickableRole(el.Role) {
+				continue
+			}
+			if score := decisionFirstTokenOverlap(prompt, el.Name); score > 0 {
+				ranked = append(ranked, rankedAXCandidate{index: i, score: score})
+			}
 		}
 	}
 	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
@@ -351,7 +353,13 @@ func decisionFirstCandidates(req PlanRequest) []decisionFirstCandidate {
 
 func decisionFirstHasOpenIntent(prompt string) bool {
 	lower := strings.ToLower(prompt)
-	for _, negation := range []string{"don't open", "do not open", "never open", "avoid opening", "without opening", "don't visit", "do not visit"} {
+	for _, negation := range []string{
+		"don't open", "do not open", "never open", "avoid opening", "without opening",
+		"don't want to open", "do not want to open", "don't want you to open", "do not want you to open",
+		"don't visit", "do not visit", "never visit", "avoid visiting", "without visiting",
+		"don't go to", "do not go to", "never go to", "avoid going to", "without going to",
+		"don't navigate to", "do not navigate to", "never navigate to", "avoid navigating to", "without navigating to",
+	} {
 		if strings.Contains(lower, negation) {
 			return false
 		}
@@ -415,8 +423,41 @@ func decisionFirstTokenOverlap(goal, label string) int {
 	return score
 }
 
+func decisionFirstHasNegatedClickIntent(prompt string) bool {
+	lower := strings.ToLower(prompt)
+	for _, negation := range []string{
+		"don't click", "do not click", "never click", "avoid clicking", "without clicking",
+		"don't press", "do not press", "never press", "avoid pressing", "without pressing",
+		"don't select", "do not select", "never select", "avoid selecting", "without selecting",
+		"don't choose", "do not choose", "never choose", "avoid choosing", "without choosing",
+	} {
+		if strings.Contains(lower, negation) {
+			return true
+		}
+	}
+	return false
+}
+
+func decisionFirstHasNegatedTextIntent(lower string) bool {
+	for _, negation := range []string{
+		"don't type", "do not type", "never type", "avoid typing", "without typing", "not to type",
+		"don't want to type", "do not want to type", "don't want you to type", "do not want you to type",
+		"don't enter", "do not enter", "never enter", "avoid entering", "without entering", "not to enter",
+		"don't write", "do not write", "never write", "avoid writing", "without writing", "not to write",
+		"don't search for", "do not search for", "never search for", "avoid searching for", "without searching for",
+	} {
+		if strings.Contains(lower, negation) {
+			return true
+		}
+	}
+	return false
+}
+
 func decisionFirstRequestedText(prompt string) string {
 	lower := strings.ToLower(prompt)
+	if decisionFirstHasNegatedTextIntent(lower) {
+		return ""
+	}
 	if !strings.Contains(lower, "type") && !strings.Contains(lower, "enter") && !strings.Contains(lower, "write") && !strings.Contains(lower, "search for") {
 		return ""
 	}
