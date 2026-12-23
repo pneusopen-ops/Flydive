@@ -1,0 +1,75 @@
+name: Flydive Windows Dev
+
+# Manual cloud compilation only. No automatic builds for edits.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flydive-windows-dev-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-portable:
+    name: Build and verify Windows x64 portable
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "0"
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Go on GitHub runner
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Compile all seven executables and package portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          ./scripts/package_windows.ps1 -Version "0.2.0-dev" -Arch amd64 -OutDir "dist-dev" -GoBin "go" -BundleMode thin
+          if ($LASTEXITCODE -ne 0) { throw "Portable packaging failed" }
+          $zip = "dist-dev/DiveMakeup-0.2.0-dev-windows-amd64-portable.zip"
+          if (-not (Test-Path $zip)) { throw "Expected portable ZIP missing" }
+
+      - name: Verify Windows package and run offline diagnostics
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zip = "dist-dev/DiveMakeup-0.2.0-dev-windows-amd64-portable.zip"
+          $unpack = Join-Path $env:RUNNER_TEMP "flydive-portable-check"
+          Expand-Archive -Path $zip -DestinationPath $unpack -Force
+          $base = Join-Path $unpack "DiveMakeup-0.2.0-dev-windows-amd64"
+          $bins = @("dive", "dive-approval", "dive-launcher", "dive-broker", "dive-supervisor", "dive-runtime", "dive-mcp")
+          foreach ($bin in $bins) {
+            if (-not (Test-Path (Join-Path $base "$bin.exe"))) { throw "Missing $bin.exe" }
+          }
+          $launcher = Join-Path $base "dive-launcher.exe"
+          $version = (& $launcher --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $version.Contains("0.2.0-dev")) {
+            throw "Launcher version check failed"
+          }
+          & $launcher --eval | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Offline evaluation failed" }
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  DiveMakeup-0.2.0-dev-windows-amd64-portable.zip" |
+            Set-Content -Path "dist-dev/FLYDIVE-SHA256.txt" -Encoding Ascii
+          Write-Host "Package checks passed."
+
+      - name: Upload portable package for local testing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Flydive-Windows-x64-Portable
+          path: |
+            dist-dev/DiveMakeup-0.2.0-dev-windows-amd64-portable.zip
+            dist-dev/FLYDIVE-SHA256.txt
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
