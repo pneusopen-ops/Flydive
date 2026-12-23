@@ -1026,7 +1026,7 @@ func (m *OverlayManager) ApplyExecutionVisual(brokerEpoch uint64, displayID stri
 	case "thinking", "pending_approval", "executing":
 		if cloned.Target.Valid() {
 			if cloned.Phase == "executing" && effMotion == "full" &&
-				cloned.ActionKind != "drag" &&
+				!cloned.SuppressAutoGlide && cloned.ActionKind != "drag" &&
 				cloned.GlideOrigin == nil &&
 				m.hasLastExecPos && m.lastExecDispID == targetID {
 				dist := math.Hypot(cloned.Target.X-m.lastExecPos.X, cloned.Target.Y-m.lastExecPos.Y)

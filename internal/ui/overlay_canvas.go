@@ -83,7 +83,8 @@ type ActionFeedbackVisual struct {
 	GlideProgress float64        // [0..1] during comet approach; 0 or >= 1 means arrived at Target
 	MorphFactor   float64        // [0..1] speed-driven comet fusion factor (0 = crisp dart/ring, 1 = sleek comet)
 	SpinAngleDeg  float64        // Continuous rotation angle in degrees for "thinking" 270° scan ring
-	CursorFollow  bool           // True when actively following the live mouse cursor (Option 1A companion)
+	CursorFollow        bool           // True when actively following the live mouse cursor (Option 1A companion)
+	SuppressAutoGlide   bool           // Prevent manager-generated glide from the live user cursor to an AI target
 	Trail         []domain.Point // Recent sampled overlay DIP positions (oldest -> newest) for the cursor motion ribbon
 	SpeedPxSec    float64        // Instantaneous logical cursor speed (px/s) driving comet ribbon fusion
 }

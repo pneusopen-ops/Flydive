@@ -7363,7 +7363,8 @@ func (a *DesktopApp) applyExecutionVisualStatus(ctx context.Context, st uiclient
 		BadgeText:    localizeActionVisualBadge(lang, av),
 		Lang:         lang,
 		GlideOrigin:  glideOrigin,
-		CursorFollow: cursorFollow,
+		CursorFollow:      cursorFollow,
+		SuppressAutoGlide: hasLivePt && hasConcreteTarget && isPointerActionKind(av.ActionKind),
 	}
 	if cursorFollow {
 		fb.Trail = []domain.Point{targetPt}
