@@ -608,6 +608,11 @@ func runClassicTask(
 		}
 	}
 	decider := buildRuntimeDecisionRouterWithPolicy(persistedCfg.Decision, persistedCfg.LocalLLM, secReader, persistedCfg.Privacy.AllowLANPlaintextHTTP, logger)
+	if persistedCfg.Decision.EffectiveBackend() == config.DecisionBackendGemini &&
+		persistedCfg.Decision.EffectiveStrategy() != config.DecisionStrategyLocalOnly {
+		planner = classic.NewDecisionFirstPlanner(decider, planner)
+		logger.Info("enabled bounded Gemini Decision 2 action fast path", "fallback", resolved.Model, "fallback_source", resolved.Source)
+	}
 	vlmGrounder := buildRuntimeVLMGrounderWithPolicy(persistedCfg.Grounding, persistedCfg.LocalLLM, secReader, persistedCfg.Privacy.AllowLANPlaintextHTTP, logger)
 
 	fullAutoVM := persistedCfg.Execution.EffectiveStartupMode() == config.ExecutionModeAuto &&
