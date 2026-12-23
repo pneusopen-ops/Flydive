@@ -328,17 +328,17 @@ type Orchestrator struct {
 }
 
 type activeExecJob struct {
-	jobID       string
-	ownerID     string
-	gen         uint64
-	mp          *managedProc
-	cancelCh    chan struct{}
-	cancelOnce  sync.Once
-	cancelFlag  atomic.Bool
-	done        chan struct{}
-	doneOnce    sync.Once
-	steerCh     chan string
-	steerStop   chan struct{}
+	jobID      string
+	ownerID    string
+	gen        uint64
+	mp         *managedProc
+	cancelCh   chan struct{}
+	cancelOnce sync.Once
+	cancelFlag atomic.Bool
+	done       chan struct{}
+	doneOnce   sync.Once
+	steerCh    chan string
+	steerStop  chan struct{}
 }
 
 func (j *activeExecJob) markCancelled() {
