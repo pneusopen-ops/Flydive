@@ -250,7 +250,7 @@ func TestV077_ActiveControlledTaskPromptSteersInsteadOfStartingAnotherTask(t *te
 	app.execTaskCancel = func() {}
 	app.execTaskMu.Unlock()
 
-	taskID, err := app.submitControlledExecTaskWithOrigin(context.Background(), "change the goal to open settings", nil, "")
+	taskID, err := app.submitControlledExecTaskWithOrigin(context.Background(), "change the goal to open settings", nil, "change the goal to open settings")
 	if err != nil {
 		t.Fatalf("live goal update failed: %v", err)
 	}
