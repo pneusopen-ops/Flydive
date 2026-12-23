@@ -2142,9 +2142,9 @@ func (o *Orchestrator) handleRunExecTask(vp ipc.VerifiedPrincipal, req ipc.UserI
 		return ipc.UserIntentResponse{}, errors.New("launcher: another execution task is already running")
 	}
 	job := &activeExecJob{
-		jobID:    jobID,
-		ownerID:  vp.PrincipalID,
-		gen:      o.transitionGen,
+		jobID:     jobID,
+		ownerID:   vp.PrincipalID,
+		gen:       o.transitionGen,
 		cancelCh:  make(chan struct{}),
 		done:      make(chan struct{}),
 		steerCh:   make(chan string, 1),
