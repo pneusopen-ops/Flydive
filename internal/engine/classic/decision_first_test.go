@@ -100,7 +100,7 @@ func TestDecisionFirstPlannerBatchesSelectionAndRisk(t *testing.T) {
 	if got.Action == nil || got.Action.Kind != domain.ActionClick || got.TargetElementID != 1 {
 		t.Fatalf("unexpected selected action: %+v", got)
 	}
-	if !got.DecisionRiskChecked {
+	if !got.decisionRiskChecked {
 		t.Fatal("selected action risk must be marked as checked in the same request")
 	}
 }
@@ -136,7 +136,7 @@ func TestDecisionFirstPlannerEscalatesHighRiskCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan() error = %v", err)
 	}
-	if got.Action == nil || got.Action.BaseRisk != domain.RiskL3HighRisk || !got.DecisionRiskChecked {
+	if got.Action == nil || got.Action.BaseRisk != domain.RiskL3HighRisk || !got.decisionRiskChecked {
 		t.Fatalf("high-risk result was not escalated: %+v", got)
 	}
 }
